@@ -1,68 +1,19 @@
 ---
 name: review-task
-description: Independent review procedure - full, delta, batch or integration review of a task against a fixed snapshot range, with stable finding IDs and a PASS/FAIL decision. Use when a review brief (review_id, review_ref, snapshots) is assigned.
+description: Independently review an AIDF task, batch or integration snapshot and record the verdict.
 ---
 
 # Review task
 
-`aidf` = `.ai-framework/scripts/aidf`. The brief gives: task, review_id, review_type,
-review_policy, specification, baseline_snapshot, reviewed_snapshot, diff_command,
-changed_files, result_ref, review_ref, and for delta reviews previous_review_ref,
-previous_blocking_findings and possibly disputed_findings.
+Use the brief's `diff_command`, scope and snapshot. If the working tree has moved, report it for resubmission. Read additional code only when needed to verify a contract, caller or finding.
 
-## Scope
+- **Full** — review the specification and listed `required_context`. Check acceptance criteria, contracts, errors, regressions and required tests. For `strict`, also check lifecycle, concurrency, recovery, compatibility and affected callers.
+- **Delta** — start with the delta diff and previous blocking or disputed findings. Resolve, justify or withdraw those findings and check for regressions. Expand only when there is a concrete reason, and record it.
+- **Batch** — apply each task's brief. Write one review and name the affected task for each finding.
+- **Integration** — check cross-task contracts in the plan and focus files.
 
-- Diff: run the brief's `diff_command` (add `-- <path>` to narrow). It covers modified,
-  new and deleted files between the two snapshots without commits. Review nothing else
-  unless a concrete finding requires reading surrounding code.
-- Requirements: the task specification (acceptance criteria, contracts, scope boundaries)
-  and its required context. The worker result explains intent; it is not evidence.
-- If `aidf snapshot <exec> <task>` shows `changed_since_submit: true`, stop: return
-  `status: failed` with blocker `snapshot changed`; do not review a moving target.
+Use `.ai-framework/scripts/aidf` for evidence. Run validation only for listed `reviewer_validation_steps` via `aidf run-validation <exec> <task> --step <name>`.
 
-## Full review (first review, policy full)
+Write `review_ref` with `.ai-framework/templates/review-result.md`. Copy `review_metadata` into the front matter and set `verdict` and `blocking_finding_ids`. FAIL requires at least one blocking finding. Preserve unresolved IDs and use `<review_id>-Fnn` for new ones. For each blocker give the location, violated contract, consequence and required outcome. Record preferences and speculative issues separately.
 
-Check: acceptance criteria one by one; technical contracts and invariants; architecture
-boundaries and state ownership; correctness incl. error paths; required tests exist and
-test the behaviour; regressions in callers of changed code.
-`strict` policy: additionally check concurrency/lifecycle, failure and recovery paths,
-security-relevant input handling and backward compatibility; read callers of every
-changed public contract.
-
-## Delta review
-
-Check that each previous blocking finding is resolved, that the delta introduces no
-regression, and nothing more. Expand to a full review only for a concrete reason (fix
-touched other contracts, architecture changed, delta baseline unreliable) and record the
-reason. Unresolved earlier findings keep their ids; new ones get `<review_id>-Fnn`.
-Disputed findings: justify with a concrete consequence or withdraw them.
-
-## Batch / integration review
-
-Batch: one review over several small tasks; findings name their task. Integration: check
-cross-task contracts and invariants listed in the plan/focus files only; do not repeat
-task reviews.
-
-## Findings
-
-Blocking (FAIL): functional bug, security problem, violated requirement or contract,
-missing mandatory test, relevant regression. Each needs: id, severity, path, symbol or
-location, violated requirement/contract, actual consequence, required outcome.
-Nonblocking: preferences, alternatives, speculative edge cases, unrelated existing
-problems, optional improvements. Never escalate nonblocking items in later rounds.
-
-## Output
-
-1. Write the review to `review_ref` using `.ai-framework/templates/review-result.md`. Do
-   not modify any other file. If writing is impossible, return the full review text.
-2. Run build/tests only if the brief lists `reviewer_validation_steps`
-   (`aidf run-validation <exec> <task> --step <name>`).
-3. Return only:
-
-```yaml
-task: <task>
-status: passed            # or failed
-review_ref: <review_ref>
-reviewed_snapshot: <reviewed_snapshot>
-blocking_finding_ids: []
-```
+After writing, return the status, `review_ref`, reviewed snapshot and blocking IDs. If you cannot write the file, return the complete Markdown document with its front matter for the orchestrator to save verbatim.

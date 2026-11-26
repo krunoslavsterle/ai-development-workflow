@@ -31,7 +31,10 @@ Identical content gives an identical snapshot ID.
   changes outside the task `scope` globs are reported.
 - `review-start` refuses to start if the working tree differs from the submitted snapshot,
   and returns `git diff <baseline> <submitted>`.
-- `review-pass`/`review-fail` refuse if the tree changed during the review.
+- The reviewer copies `review_metadata` from the brief into the Markdown front
+  matter and adds `verdict` and `blocking_finding_ids`.
+- `review-pass`/`review-fail` require matching execution, round, task scope, verdict
+  and snapshot. A mismatch leaves the round open for correction.
 - `complete` requires the passing review to cover the current snapshot.
 
 Snapshot objects are unreachable Git objects. `git gc --prune=now` can delete them; the
@@ -110,3 +113,5 @@ Rules:
 - An unresolved task is blocked with checkpoint, evidence, cause, attempted solutions and
   next action (`block --cause --reason --attempted --next-action`). Never mark it complete
   to respect a limit.
+
+Register the implementation or fix worker before submitting a task that requires review. A new task’s full review starts at the latest task completion snapshot, or the prepared baseline for the first task. This includes edits made between tasks.

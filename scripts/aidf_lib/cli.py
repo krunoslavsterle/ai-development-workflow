@@ -52,6 +52,8 @@ def build_parser() -> argparse.ArgumentParser:
     sa = init_sub.add_parser("standalone")
     sa.add_argument("--title", required=True)
     sa.add_argument("--slug")
+    for mode in (inc, sa):
+        mode.add_argument("--metrics-since", help="ISO timestamp for the start of measured work")
 
     nid = sub.add_parser("new-id", help="generate a unique execution id")
     nid.add_argument("mode", choices=["increment", "standalone"])
@@ -92,7 +94,7 @@ def build_parser() -> argparse.ArgumentParser:
     ses = sub.add_parser("session", help="record or close agent sessions")
     ses.add_argument("execution_id")
     ses.add_argument("--task")
-    ses.add_argument("--role", choices=["worker", "reviewer", "planner", "orchestrator", "main"], default="worker")
+    ses.add_argument("--role", choices=["worker", "reviewer", "integration-reviewer", "planner", "orchestrator", "main"], default="worker")
     ses.add_argument("--id", dest="session_id")
     ses.add_argument("--model")
     ses.add_argument("--reasoning")
@@ -160,8 +162,10 @@ def build_parser() -> argparse.ArgumentParser:
     clean.add_argument("--confirm", metavar="EXECUTION_ID")
 
     met = sub.add_parser("metrics", help="aggregate usage metrics for a package")
-    met.add_argument("execution_id")
-    met.add_argument("--since", help="ISO timestamp; default: package creation")
+    met.add_argument("execution_id", nargs="?")
+    met.add_argument("--session", action="append", help="stable session ID for Direct mode; repeat for each session")
+    met.add_argument("--since", help="ISO timestamp; default: configured start or package creation")
+    met.add_argument("--until", help="ISO acceptance timestamp for Direct mode")
 
     mod = sub.add_parser("model", help="resolve spawn parameters for an agent")
     mod.add_argument("agent")
@@ -243,8 +247,8 @@ def dispatch(args) -> dict:
     cmd = args.command
     if cmd == "init":
         if args.mode == "increment":
-            return {"ok": True, **init_increment(ctx, args.execution_id, args.title, args.small)}
-        return {"ok": True, **init_standalone(ctx, args.title, args.slug)}
+            return {"ok": True, **init_increment(ctx, args.execution_id, args.title, args.small, args.metrics_since)}
+        return {"ok": True, **init_standalone(ctx, args.title, args.slug, args.metrics_since)}
     if cmd == "new-id":
         return {"ok": True, "execution_id": new_id(ctx, "INC" if args.mode == "increment" else "S")}
     if cmd == "prepare":
@@ -261,7 +265,7 @@ def dispatch(args) -> dict:
         tasks, event = _task_args(args.args)
         if event not in TASK_EVENTS:
             raise AidfError(f"unknown task event '{event}'", events=sorted(TASK_EVENTS))
-        opts = {"findings": _csv(args.findings), "cause": args.cause, "reason": args.reason,
+        opts = {"findings": _csv(args.findings) if args.findings is not None else None, "cause": args.cause, "reason": args.reason,
                 "next_action": args.next_action, "attempted": args.attempted, "worker": args.worker,
                 "reasoning": args.reasoning, "session": args.session, "full": args.full,
                 "evidence": args.evidence, "by": args.by}
@@ -273,7 +277,8 @@ def dispatch(args) -> dict:
         return package_event(ctx, args.execution_id, args.event, reason=args.reason, next_action=args.next_action,
                              ref=args.ref, manual_checks=args.manual_check, allow_conflicts=args.allow_conflicts)
     if cmd == "integration":
-        return integration_review(ctx, args.execution_id, args.action, {"findings": _csv(args.findings)})
+        return integration_review(ctx, args.execution_id, args.action,
+                                  {"findings": _csv(args.findings) if args.findings is not None else None})
     if cmd == "sync":
         return sync_event(ctx, args.execution_id, args.action, item=args.item, task=args.task,
                           sync_id=args.sync_id, ref=args.ref)
@@ -295,7 +300,13 @@ def dispatch(args) -> dict:
     if cmd == "cleanup":
         return cleanup(ctx, args.execution_id, abandon=args.abandon, confirm=args.confirm)
     if cmd == "metrics":
-        from .metrics import collect
+        from .metrics import collect, collect_direct
+        if args.session:
+            if args.execution_id:
+                raise AidfError("metrics takes either a package ID or --session for Direct mode")
+            return {"ok": True, **collect_direct(ctx, args.session, args.since, args.until)}
+        if not args.execution_id or args.until is not None:
+            raise AidfError("specify a package ID, or use --session with --since and --until")
         pkg, _ = locate(ctx, args.execution_id)
         return {"ok": True, **collect(ctx, pkg, load_state(pkg), args.since)}
     if cmd == "model":

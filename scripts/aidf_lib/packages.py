@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import json
 import secrets
 import shutil
@@ -13,13 +14,13 @@ from pathlib import Path
 from . import FRAMEWORK_DIR, framework_version, gitops
 from .common import (
     AidfError, atomic_write_json, atomic_write_text, ensure_id, file_lock, load_json_file,
-    now_iso, rel_to, safe_join, sha256_file, slugify, split_front_matter,
+    now_iso, parse_iso, rel_to, safe_join, sha256_bytes, sha256_file, slugify, split_front_matter,
 )
 from .config import execution_dir, load_config
-from .manifest import resolve_ref, validate_manifest
+from .manifest import PROJECT_PREFIX, resolve_ref, validate_manifest
 from .state import (
-    UNFINISHED, apply_package_transition, evidence_gate, load_state, mutate, new_state,
-    new_task_state, package_gate_steps, record, save_state, state_path, validate_state,
+    UNFINISHED, apply_package_transition, evidence_gate, invalidate_package_completion, load_state, mutate, new_state,
+    new_task_state, next_action_for, package_gate_steps, record, save_state, state_path, validate_state,
 )
 
 LOCK_NAME = ".writer.lock"
@@ -148,10 +149,19 @@ def _render(template: str, values: dict) -> str:
     return text
 
 
-def _write_init(pkg: Path, execution_id: str, mode: str) -> None:
-    atomic_write_json(pkg / "execution" / "init.json",
-                      {"execution_id": execution_id, "mode": mode, "created_at": now_iso(),
-                       "framework_version": framework_version()})
+def _check_metrics_since(value: str | None) -> None:
+    if value is not None:
+        when = parse_iso(value)
+        if when is None or when.tzinfo is None or when > datetime.now(timezone.utc):
+            raise AidfError("--metrics-since must be an ISO timestamp with a timezone at or before now")
+
+
+def _write_init(pkg: Path, execution_id: str, mode: str, metrics_since: str | None) -> None:
+    data = {"execution_id": execution_id, "mode": mode, "created_at": now_iso(precise=True),
+            "framework_version": framework_version()}
+    if metrics_since is not None:
+        data["metrics_since"] = metrics_since
+    atomic_write_json(pkg / "execution" / "init.json", data)
 
 
 def _require_head(ctx: Ctx) -> str:
@@ -162,7 +172,8 @@ def _require_head(ctx: Ctx) -> str:
     return head
 
 
-def init_increment(ctx: Ctx, increment_id: str | None, title: str | None, small: bool) -> dict:
+def init_increment(ctx: Ctx, increment_id: str | None, title: str | None, small: bool, metrics_since: str | None = None) -> dict:
+    _check_metrics_since(metrics_since)
     exec_root = ensure_workspace(ctx)
     increment_id = ensure_id(increment_id) if increment_id else new_id(ctx, "INC")
     pkg = exec_root / "increments" / increment_id
@@ -181,7 +192,7 @@ def init_increment(ctx: Ctx, increment_id: str | None, title: str | None, small:
     if small:
         manifest_text = manifest_text.replace("context/shared.md", "context.md")
     atomic_write_text(pkg / "manifest.yaml", manifest_text)
-    _write_init(pkg, increment_id, "increment")
+    _write_init(pkg, increment_id, "increment", metrics_since)
     return {
         "execution_id": increment_id,
         "package": ctx.rel(pkg),
@@ -192,7 +203,8 @@ def init_increment(ctx: Ctx, increment_id: str | None, title: str | None, small:
     }
 
 
-def init_standalone(ctx: Ctx, title: str, slug: str | None) -> dict:
+def init_standalone(ctx: Ctx, title: str, slug: str | None, metrics_since: str | None = None) -> dict:
+    _check_metrics_since(metrics_since)
     exec_root = ensure_workspace(ctx)
     execution_id = new_id(ctx, "S")
     slug = slugify(slug or title)
@@ -206,7 +218,7 @@ def init_standalone(ctx: Ctx, title: str, slug: str | None) -> dict:
               "VALIDATION_PROFILE": ctx.cfg["validation"].get("default_profile") or "default",
               "REVIEW_POLICY": ctx.cfg["workflow"]["default_review_policy"]}
     atomic_write_text(pkg / "task.md", _render("standalone-task.md", values))
-    _write_init(pkg, execution_id, "standalone")
+    _write_init(pkg, execution_id, "standalone", metrics_since)
     return {
         "execution_id": execution_id,
         "package": ctx.rel(pkg),
@@ -229,6 +241,69 @@ def _manifest_sha(pkg: Path, mode: str) -> str:
     return sha256_file(pkg / ("manifest.yaml" if mode == "increment" else "task.md"))
 
 
+def _contract_hash(data: dict) -> str:
+    return sha256_bytes(json.dumps(data, sort_keys=True, default=str).encode("utf-8"))
+
+
+def _local_context_hashes(ctx: Ctx, pkg: Path, refs: list[str]) -> dict:
+    return {ref: sha256_file(resolve_ref(ctx.root, pkg, ref, ctx.exec_root))
+            for ref in refs if not ref.startswith(PROJECT_PREFIX)}
+
+
+def _plan_inputs(ctx: Ctx, pkg: Path, mode: str, manifest: dict) -> tuple[dict, dict, str]:
+    specs = _spec_hashes(ctx, pkg, manifest)
+    overview = pkg / "implementation-plan.md"
+    overview_sha = sha256_file(overview) if mode == "increment" and overview.is_file() else None
+    contracts = {
+        task_id: _contract_hash({
+            "task": task, "spec": specs[task_id], **({"overview": overview_sha} if overview_sha else {}),
+            "context": _local_context_hashes(ctx, pkg, task["required_context"]),
+        })
+        for task_id, task in manifest["_resolved"].items()
+    }
+    integration = manifest.get("integration") or {}
+    package_contract = _contract_hash({
+        "overview": overview_sha,
+        "integration": integration,
+        "focus": _local_context_hashes(ctx, pkg, (integration.get("review") or {}).get("focus") or []),
+    })
+    return specs, contracts, package_contract
+
+
+def _changed_tasks(state: dict, specs: dict, contracts: dict) -> set[str]:
+    return {task_id for task_id, task in state["tasks"].items()
+            if task.get("spec_sha256") != specs.get(task_id)
+            or task.get("plan_contract_sha256") != contracts.get(task_id)
+            or task_id not in contracts}.union(contracts.keys() - state["tasks"].keys())
+
+
+def plan_issues(ctx: Ctx, pkg: Path, mode: str, manifest: dict, state: dict) -> list[str]:
+    issues = []
+    if manifest["execution_id"] != state["execution_id"]:
+        issues.append("execution identity differs from prepared state")
+    if state.get("manifest_sha256") != _manifest_sha(pkg, mode):
+        issues.append("manifest changed since prepare")
+    if state["plan_revision"] != str(manifest["source"]["plan_revision"]):
+        issues.append("plan revision differs from prepared state")
+    specs, contracts, package_contract = _plan_inputs(ctx, pkg, mode, manifest)
+    changed = _changed_tasks(state, specs, contracts)
+    if changed:
+        issues.append(f"task specification, required context or routing changed: {', '.join(sorted(changed))}")
+    if state.get("package_contract_sha256") != package_contract:
+        issues.append("package overview or integration contract differs from prepared state")
+    if issues:
+        issues.append("Record approval for a new plan revision and run `aidf prepare --refresh`.")
+    return issues
+
+
+def load_prepared_plan(ctx: Ctx, pkg: Path, mode: str, state: dict) -> dict:
+    manifest, errors, _ = validate_manifest(ctx.root, ctx.cfg, pkg, mode, check_git=False)
+    issues = errors or plan_issues(ctx, pkg, mode, manifest, state)
+    if issues:
+        raise AidfError("prepared plan does not match execution inputs", issues=issues)
+    return manifest
+
+
 def validate_package(ctx: Ctx, execution_id: str) -> dict:
     pkg, mode = locate(ctx, execution_id)
     manifest, errors, warnings = validate_manifest(ctx.root, ctx.cfg, pkg, mode)
@@ -244,10 +319,8 @@ def validate_package(ctx: Ctx, execution_id: str) -> dict:
                 state_info = state["status"]
                 if state["execution_id"] != manifest.get("execution_id"):
                     errors.append("state: execution_id does not match manifest")
-                if state["manifest_sha256"] != _manifest_sha(pkg, mode):
-                    warnings.append("manifest changed since prepare; run `aidf prepare --refresh` after approval")
-                if not errors and set(state["tasks"]) != set(manifest["_resolved"]):
-                    warnings.append("state tasks differ from manifest tasks; run `aidf prepare --refresh`")
+                if not errors and state_info != "completed":
+                    warnings.extend(plan_issues(ctx, pkg, mode, manifest, state))
         except AidfError as exc:
             errors.append(f"state: {exc.message}")
     return {"ok": not errors, "execution_id": execution_id, "mode": mode, "state": state_info or "draft",
@@ -255,19 +328,27 @@ def validate_package(ctx: Ctx, execution_id: str) -> dict:
 
 
 def prepare(ctx: Ctx, execution_id: str, refresh: bool) -> dict:
+    with writer_guard(ctx):
+        return _prepare(ctx, execution_id, refresh)
+
+
+def _prepare(ctx: Ctx, execution_id: str, refresh: bool) -> dict:
     pkg, mode = locate(ctx, execution_id)
     manifest, errors, warnings = validate_manifest(ctx.root, ctx.cfg, pkg, mode)
     if errors:
         raise AidfError("package validation failed", errors=errors, warnings=warnings)
     for sub in ("execution/reviews", "execution/logs") + (("execution/results",) if mode == "increment" else ()):
         (pkg / sub).mkdir(parents=True, exist_ok=True)
-    hashes = _spec_hashes(ctx, pkg, manifest)
+    hashes, contracts, package_contract = _plan_inputs(ctx, pkg, mode, manifest)
     msha = _manifest_sha(pkg, mode)
     if not state_path(pkg).exists():
         if refresh:
             raise AidfError("nothing to refresh: package has no execution state")
         state = new_state(execution_id=execution_id, mode=mode, manifest=manifest, cfg=ctx.cfg,
                           spec_hashes=hashes, manifest_sha=msha, baseline_snapshot=ctx.snapshot())
+        state["package_contract_sha256"] = package_contract
+        for task_id, task in state["tasks"].items():
+            task["plan_contract_sha256"] = contracts[task_id]
         with file_lock(pkg / "execution" / ".state.lock"):
             save_state(pkg, state)
         return {"ok": True, "execution_id": execution_id, "mode": mode, "status": "prepared",
@@ -278,41 +359,74 @@ def prepare(ctx: Ctx, execution_id: str, refresh: bool) -> dict:
     with mutate(pkg) as state:
         if state["status"] == "completed":
             raise AidfError("cannot refresh a completed package")
-        new_rev = str(manifest["source"]["plan_revision"])
-        if new_rev == state["plan_revision"] and state["manifest_sha256"] != msha:
-            raise AidfError("manifest changed but source.plan_revision was not incremented")
-        for task_id in list(state["tasks"]):
-            if task_id not in manifest["_resolved"]:
-                if state["tasks"][task_id]["phase"] != "pending":
-                    raise AidfError(f"task {task_id} was removed from the plan but has execution progress")
-                del state["tasks"][task_id]
-                changes["removed"].append(task_id)
-        for task_id, rt in manifest["_resolved"].items():
+        source = manifest["source"]
+        new_rev = str(source["plan_revision"])
+        resolved = manifest["_resolved"]
+        affected = _changed_tasks(state, hashes, contracts)
+        inputs_changed = (
+            bool(affected) or state.get("manifest_sha256") != msha
+            or state.get("package_contract_sha256") != package_contract
+        )
+        if inputs_changed and new_rev == state["plan_revision"]:
+            raise AidfError("plan changed but source.plan_revision was not incremented")
+        if new_rev != state["plan_revision"] and state["approval"]["required"] \
+                and source.get("approval_ref") == state["approval"]["ref"]:
+            raise AidfError("record the approval reference for the new plan revision")
+        # A changed prerequisite also invalidates work already relying on it.
+        while True:
+            dependents = {task_id for task_id, rt in resolved.items()
+                          if affected.intersection(rt["depends_on"])}
+            if dependents <= affected:
+                break
+            affected.update(dependents)
+        for task_id in state["tasks"].keys() - resolved.keys():
+            if state["tasks"][task_id]["phase"] != "pending":
+                raise AidfError(f"task {task_id} was removed from the plan but has execution progress")
+            del state["tasks"][task_id]
+            changes["removed"].append(task_id)
+        for task_id, rt in resolved.items():
             task = state["tasks"].get(task_id)
             if task is None:
-                state["tasks"][task_id] = new_task_state(rt, hashes[task_id])
+                task = state["tasks"][task_id] = new_task_state(rt, hashes[task_id])
                 changes["added"].append(task_id)
-                continue
-            for key in ("worker", "reasoning", "reviewer", "reviewer_reasoning", "review_policy",
-                        "validation_profile", "workstream"):
-                if task["phase"] in ("pending", "changes_requested", "blocked") and task[key] != rt[key]:
-                    task[key] = rt[key]
-                    changes["updated"].append(f"{task_id}.{key}")
-            task["attempts"]["max_fix"] = max(rt["max_fix_attempts"], task["attempts"]["fix"])
-            if task["spec_sha256"] != hashes[task_id]:
+            elif task_id in affected:
+                for key in ("worker", "reasoning", "reviewer", "reviewer_reasoning", "review_policy",
+                            "validation_profile", "workstream"):
+                    if task[key] != rt[key]:
+                        task[key] = rt[key]
+                        changes["updated"].append(f"{task_id}.{key}")
+                        if key in ("worker", "reasoning", "workstream"):
+                            task["worker_session"] = None
+                        if key in ("reviewer", "reviewer_reasoning"):
+                            task["reviewer_session"] = None
+                extensions = sum(event["by"] for event in state["history"]
+                                 if event["event"] == "extend-budget" and event.get("task") == task_id)
+                task["attempts"]["max_fix"] = max(task["attempts"]["fix"], rt["max_fix_attempts"] + extensions)
                 task["spec_sha256"] = hashes[task_id]
-                if task["phase"] not in ("pending",):
+                if task["phase"] != "pending":
                     previous = task["phase"]
                     task["phase"] = "changes_requested" if task["current_snapshot"] else "pending"
-                    task["completed_at"] = None
-                    task["blocker"] = None
-                    task["next_action"] = "specification changed by plan revision; implement the delta"
+                    task.update(completed_at=None, blocker=None, resume_phase=None,
+                                last_reviewed_snapshot=None, evidence=[], outstanding_findings=[])
+                    if task["reviews"] and task["reviews"][-1]["verdict"] is None:
+                        task["reviews"][-1].update(verdict="ABORTED", finished_at=now_iso())
+                    task["next_action"] = next_action_for(task)
                     record(state, "reopen", task_id, previous, task["phase"], reason=f"plan revision {new_rev}")
                     changes["reopened"].append(task_id)
+            task["plan_contract_sha256"] = contracts[task_id]
+        if inputs_changed or new_rev != state["plan_revision"]:
+            invalidate_package_completion(state, keep_snapshot=not (changes["reopened"] or changes["added"]))
+            if state["status"] == "awaiting_acceptance":
+                acquire_writer(ctx, execution_id)
+                apply_package_transition(state, "reopen", ("awaiting_acceptance",), "running",
+                                         reason=f"plan revision {new_rev}")
+                state["next_action"] = "aidf next"
+            state["integration"]["review_required"] = bool((manifest.get("integration") or {}).get("review"))
         state["task_order"] = list(manifest["_order"])
         state["plan_revision"] = new_rev
         state["manifest_sha256"] = msha
-        state["approval"]["ref"] = manifest["source"].get("approval_ref")
+        state["package_contract_sha256"] = package_contract
+        state["approval"]["ref"] = source.get("approval_ref")
         record(state, "refresh", None, plan_revision=new_rev)
         status = state["status"]
     return {"ok": True, "execution_id": execution_id, "status": status, "plan_revision": new_rev,
@@ -330,34 +444,54 @@ def read_writer(ctx: Ctx) -> dict | None:
     if not path.is_file():
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        holder = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(holder, dict) and isinstance(holder.get("execution_id"), str):
+            return holder
+        return {"execution_id": "<unreadable>"}
     except (OSError, json.JSONDecodeError):
         return {"execution_id": "<unreadable>"}
 
 
+def validation_guard(ctx: Ctx, execution_id: str):
+    pkg, _ = locate(ctx, execution_id)
+    return file_lock(pkg / "execution" / ".validation.lock")
+
+
+def writer_guard(ctx: Ctx):
+    # Lifecycle commands acquire this before the package state lock.
+    return file_lock(ctx.exec_root / ".writer.guard")
+
+
 def acquire_writer(ctx: Ctx, execution_id: str) -> None:
+    """Claim the working tree while holding writer_guard."""
     if not ctx.cfg["workflow"]["single_writer"]:
         return
-    with file_lock(ctx.exec_root / ".writer.guard"):
-        holder = read_writer(ctx)
-        if holder and holder.get("execution_id") != execution_id:
-            other = holder.get("execution_id")
-            try:
-                other_state = load_state(locate(ctx, other)[0])["status"]
-            except AidfError:
-                other_state = "missing"
-            if other_state == "running":
-                raise AidfError(f"working tree is owned by running package {other}; pause or block it first, "
-                                "or use a separate Git worktree")
-        atomic_write_json(lock_path(ctx), {"execution_id": execution_id, "acquired_at": now_iso(),
-                                           "host": socket.gethostname()})
+    holder = read_writer(ctx)
+    if holder:
+        other = holder.get("execution_id")
+        if other == execution_id:
+            return
+        try:
+            other_pkg, _ = locate(ctx, other)
+        except AidfError as exc:
+            if exc.message != f"execution package not found: {other}":
+                raise AidfError(f"cannot verify writer ownership for package {other}: {exc.message}") from exc
+        else:
+            other_status = load_state(other_pkg)["status"]
+            if other_status in ("running", "awaiting_acceptance"):
+                raise AidfError(f"working tree is owned by package {other} ({other_status}); "
+                                "release ownership or use a separate Git worktree")
+    # If saving package state fails, the claim still points at the previous
+    # state. A subsequent start can replace claims on inactive packages.
+    atomic_write_json(lock_path(ctx), {"execution_id": execution_id, "acquired_at": now_iso(),
+                                      "host": socket.gethostname()})
 
 
 def release_writer(ctx: Ctx, execution_id: str) -> None:
-    with file_lock(ctx.exec_root / ".writer.guard"):
-        holder = read_writer(ctx)
-        if holder and holder.get("execution_id") == execution_id:
-            lock_path(ctx).unlink(missing_ok=True)
+    """Release only this package's claim while holding writer_guard."""
+    holder = read_writer(ctx)
+    if holder and holder.get("execution_id") == execution_id:
+        lock_path(ctx).unlink(missing_ok=True)
 
 
 def require_writer(ctx: Ctx, execution_id: str) -> None:
@@ -387,35 +521,28 @@ def detect_conflicts(ctx: Ctx, execution_id: str) -> list[dict]:
 def package_event(ctx: Ctx, execution_id: str, event: str, *, reason: str | None = None,
                   next_action: str | None = None, ref: str | None = None,
                   manual_checks: list[str] | None = None, allow_conflicts: bool = False) -> dict:
+    with writer_guard(ctx), (validation_guard(ctx, execution_id) if event in ("accept", "await-acceptance") else nullcontext()):
+        return _package_event(ctx, execution_id, event, reason, next_action, ref, manual_checks, allow_conflicts)
+
+
+def _package_event(ctx: Ctx, execution_id: str, event: str, reason: str | None,
+                   next_action: str | None, ref: str | None, manual_checks: list[str] | None,
+                   allow_conflicts: bool) -> dict:
     pkg, mode = locate(ctx, execution_id)
     output: dict = {"ok": True, "execution_id": execution_id}
-    if event in ("start", "resume"):
-        conflicts = detect_conflicts(ctx, execution_id)
-        if conflicts and not allow_conflicts:
-            raise AidfError("uncommitted changes of other unfinished packages are present; they cannot be "
-                            "isolated in this working tree", conflicts=conflicts,
-                            next_action="commit or otherwise resolve those changes, or use a separate Git worktree")
-        acquire_writer(ctx, execution_id)
-        try:
-            with mutate(pkg) as state:
-                if event == "start":
-                    if state["approval"]["required"] and not state["approval"].get("ref"):
-                        raise AidfError("plan approval reference missing")
-                    apply_package_transition(state, "start", ("prepared",), "running")
-                else:
-                    apply_package_transition(state, "resume", ("paused", "blocked"), "running")
-                    state["blocker"] = None
-                state["next_action"] = "aidf next"
-                output["status"] = state["status"]
-        except AidfError:
-            if event == "start" or read_writer(ctx) and read_writer(ctx).get("execution_id") == execution_id:
-                release_writer(ctx, execution_id)
-            raise
-        if conflicts:
-            output["conflicts_acknowledged"] = conflicts
-        return output
     with mutate(pkg) as state:
-        if event == "pause":
+        if event in ("start", "resume"):
+            load_prepared_plan(ctx, pkg, mode, state)
+        if event == "start":
+            if state["approval"]["required"] and not state["approval"].get("ref"):
+                raise AidfError("plan approval reference missing")
+            apply_package_transition(state, "start", ("prepared",), "running")
+            state["next_action"] = "aidf next"
+        elif event == "resume":
+            apply_package_transition(state, "resume", ("paused", "blocked"), "running")
+            state["blocker"] = None
+            state["next_action"] = "aidf next"
+        elif event == "pause":
             apply_package_transition(state, "pause", ("running",), "paused", reason=reason)
             state["next_action"] = next_action or "aidf package <id> resume"
         elif event == "block":
@@ -425,25 +552,43 @@ def package_event(ctx: Ctx, execution_id: str, event: str, *, reason: str | None
             state["blocker"] = {"reason": reason, "next_action": next_action, "at": now_iso()}
             state["next_action"] = next_action
         elif event == "await-acceptance":
-            gates = package_gates(ctx, state, pkg, mode)
+            require_writer(ctx, execution_id)
+            snapshot = ctx.snapshot()
+            gates = package_gates(ctx, state, pkg, mode, snapshot)
             if gates:
                 raise AidfError("package gates not satisfied", unmet=gates)
-            apply_package_transition(state, "await-acceptance", ("running",), "awaiting_acceptance")
+            apply_package_transition(state, "await-acceptance", ("running",), "awaiting_acceptance", snapshot=snapshot)
+            output["snapshot_ref"] = snapshot
             state["next_action"] = "user acceptance (aidf package <id> accept --ref ...)"
         elif event == "accept":
             if not ref:
                 raise AidfError("accept requires --ref (who/where acceptance was given)")
             if state["status"] != "awaiting_acceptance":
                 raise AidfError(f"package is '{state['status']}'; accept requires awaiting_acceptance")
-            state["acceptance"].update({"ref": ref, "manual_checks": manual_checks or [], "at": now_iso()})
-            record(state, "accept", None, ref=ref)
+            require_writer(ctx, execution_id)
+            snapshot = ctx.snapshot()
+            gates = package_gates(ctx, state, pkg, mode, snapshot)
+            if gates:
+                raise AidfError("package gates not satisfied", unmet=gates)
+            state["acceptance"].update(ref=ref, manual_checks=manual_checks or [], at=now_iso(precise=True), snapshot=snapshot)
+            record(state, "accept", None, ref=ref, snapshot=snapshot)
+            output["snapshot_ref"] = snapshot
             state["next_action"] = "closeout"
         elif event == "reopen":
             apply_package_transition(state, "reopen", ("awaiting_acceptance",), "running", reason=reason)
-            state["acceptance"].update({"ref": None, "at": None})
+            invalidate_package_completion(state)
             state["next_action"] = "reopen affected tasks with `aidf task <id> <task> reopen`"
         else:
             raise AidfError(f"unknown package event: {event}")
+        if event in ("start", "resume", "reopen"):
+            conflicts = detect_conflicts(ctx, execution_id)
+            if conflicts and not allow_conflicts:
+                raise AidfError("uncommitted changes of other unfinished packages are present; they cannot be "
+                                "isolated in this working tree", conflicts=conflicts,
+                                next_action="commit or otherwise resolve those changes, or use a separate Git worktree")
+            acquire_writer(ctx, execution_id)
+            if conflicts:
+                output["conflicts_acknowledged"] = conflicts
         output["status"] = state["status"]
     if event in ("pause", "block"):
         release_writer(ctx, execution_id)
@@ -455,27 +600,46 @@ def package_event(ctx: Ctx, execution_id: str, event: str, *, reason: str | None
     return output
 
 
-def package_gates(ctx: Ctx, state: dict, pkg: Path, mode: str) -> list[str]:
+def completion_issue(state: dict, snapshot: str) -> str | None:
+    completed = state.get("completion_snapshot")
+    if completed is None:
+        return "package has no recorded completion snapshot; reopen and complete the affected task"
+    if completed != snapshot:
+        return "working tree changed after technical completion; reopen the affected task and verify again"
+    return None
+
+
+def integration_review_issue(state: dict, snapshot: str) -> str | None:
+    integration = state["integration"]
+    if integration["review_required"]:
+        last = integration["reviews"][-1] if integration["reviews"] else None
+        if not last or last.get("superseded") or last.get("verdict") != "PASS":
+            return "integration review has not passed"
+        if last.get("target") != snapshot:
+            return "working tree changed after the integration review"
+    return None
+
+
+def pending_sync_ids(state: dict) -> list[str]:
+    return [item["id"] for item in state["pending_sync"] if item["status"] == "pending"]
+
+
+def package_gates(ctx: Ctx, state: dict, pkg: Path, mode: str, snapshot: str) -> list[str]:
     unmet = []
     unfinished = [tid for tid, t in state["tasks"].items() if t["phase"] != "completed"]
     if unfinished:
         unmet.append(f"unfinished tasks: {', '.join(unfinished)}")
         return unmet
-    manifest, errors, _ = validate_manifest(ctx.root, ctx.cfg, pkg, mode, check_git=False)
-    if errors:
-        unmet.append("manifest no longer validates")
-        return unmet
-    snapshot = ctx.snapshot()
+    try:
+        manifest = load_prepared_plan(ctx, pkg, mode, state)
+    except AidfError as exc:
+        return exc.details.get("issues") or [exc.message]
+    unmet.extend(issue for issue in (completion_issue(state, snapshot), integration_review_issue(state, snapshot))
+                 if issue)
     integration = state["integration"]
-    if integration["review_required"]:
-        last = integration["reviews"][-1] if integration["reviews"] else None
-        if not last or last.get("verdict") != "PASS":
-            unmet.append("integration review has not passed")
-        elif last.get("target") != snapshot:
-            unmet.append("working tree changed after the integration review")
     profile, steps = package_gate_steps(ctx.cfg, state, manifest)
     if steps:
-        unmet.extend(evidence_gate(integration, steps, snapshot))
+        unmet.extend(evidence_gate(integration, profile, steps, snapshot))
     return unmet
 
 
@@ -485,6 +649,8 @@ def sync_event(ctx: Ctx, execution_id: str, action: str, *, item: str | None, ta
                sync_id: str | None, ref: str | None) -> dict:
     pkg, _ = locate(ctx, execution_id)
     with mutate(pkg) as state:
+        if action in ("add", "done") and state["status"] == "completed":
+            raise AidfError("cannot change synchronization for a completed package")
         if action == "add":
             if not item:
                 raise AidfError("sync add requires --item")
@@ -514,38 +680,48 @@ def sync_event(ctx: Ctx, execution_id: str, action: str, *, item: str | None, ta
 # --------------------------------------------------------------------------- closeout / cleanup
 
 def closeout(ctx: Ctx, execution_id: str, architecture: str, note: str | None) -> dict:
+    with writer_guard(ctx), validation_guard(ctx, execution_id):
+        return _closeout(ctx, execution_id, architecture, note)
+
+
+def _closeout(ctx: Ctx, execution_id: str, architecture: str, note: str | None) -> dict:
     from . import metrics as metrics_mod
 
     pkg, mode = locate(ctx, execution_id)
     if architecture not in ("updated", "unchanged"):
         raise AidfError("--architecture must be 'updated' or 'unchanged'")
-    state = load_state(pkg)
-    unmet = []
-    if state["status"] == "completed":
-        raise AidfError("package already closed out; run cleanup")
-    if state["acceptance"]["required"]:
-        if state["status"] != "awaiting_acceptance" or not state["acceptance"].get("ref"):
-            unmet.append("required acceptance has not been recorded (await-acceptance, then accept)")
-    elif state["status"] not in ("running", "awaiting_acceptance"):
-        unmet.append(f"package is '{state['status']}'")
-    unmet.extend(package_gates(ctx, state, pkg, mode))
-    pending = [s["id"] for s in state["pending_sync"] if s["status"] == "pending"]
-    if pending:
-        unmet.append(f"documentation synchronization pending: {', '.join(pending)}")
-    if unmet:
-        raise AidfError("closeout gates not satisfied", unmet=unmet)
-
-    evidence_dir = safe_join(ctx.root, ctx.cfg["retention"]["evidence_dir"].rstrip("/"))
-    metrics_dir = safe_join(ctx.root, ctx.cfg["retention"]["metrics_dir"].rstrip("/"))
-    evidence_ref = retain_evidence(ctx, pkg, state, evidence_dir, status="completed")
-    metrics = metrics_mod.collect(ctx, pkg, state)
-    metrics["status"] = "completed"
-    metrics_path = metrics_dir / f"{execution_id}.json"
-    atomic_write_json(metrics_path, metrics)
-    if not metrics_path.is_file() or not (ctx.root / evidence_ref).is_file():
-        raise AidfError("evidence or metrics retention failed; package not marked completed")
-    sessions = []
     with mutate(pkg) as state:
+        unmet = []
+        if state["status"] == "completed":
+            raise AidfError("package already closed out; run cleanup")
+        snapshot = ctx.snapshot()
+        if state["acceptance"]["required"]:
+            if state["status"] != "awaiting_acceptance" or not state["acceptance"].get("ref"):
+                unmet.append("required acceptance has not been recorded (await-acceptance, then accept)")
+            elif state["acceptance"].get("snapshot") != snapshot:
+                unmet.append("accepted snapshot differs from the working tree; reopen and obtain acceptance again")
+        elif state["status"] not in ("running", "awaiting_acceptance"):
+            unmet.append(f"package is '{state['status']}'")
+        unmet.extend(package_gates(ctx, state, pkg, mode, snapshot))
+        pending = pending_sync_ids(state)
+        if pending:
+            unmet.append(f"documentation synchronization pending: {', '.join(pending)}")
+        if unmet:
+            raise AidfError("closeout gates not satisfied", unmet=unmet)
+
+        require_writer(ctx, execution_id)
+        evidence_dir = safe_join(ctx.root, ctx.cfg["retention"]["evidence_dir"].rstrip("/"))
+        metrics_dir = safe_join(ctx.root, ctx.cfg["retention"]["metrics_dir"].rstrip("/"))
+        metrics = metrics_mod.collect(ctx, pkg, state, closing=True)
+        metrics["status"] = "completed"
+        if ctx.snapshot() != snapshot:
+            raise AidfError("working tree changed during closeout; reopen the affected task and verify again")
+        evidence_ref = retain_evidence(ctx, pkg, state, evidence_dir, status="completed")
+        metrics_path = metrics_dir / f"{execution_id}.json"
+        atomic_write_json(metrics_path, metrics)
+        if not metrics_path.is_file() or not (ctx.root / evidence_ref).is_file():
+            raise AidfError("evidence or metrics retention failed; package not marked completed")
+        sessions = []
         for ws, info in state["sessions"]["workstreams"].items():
             if info.get("status") == "active":
                 sessions.append(info.get("session_id"))
@@ -554,10 +730,15 @@ def closeout(ctx: Ctx, execution_id: str, architecture: str, note: str | None) -
             for key in ("worker_session", "reviewer_session"):
                 if task.get(key) and task[key] not in sessions:
                     sessions.append(task[key])
+        for info in state["sessions"]["other"]:
+            if info["role"] == "integration-reviewer" and info["status"] == "active":
+                if info["session_id"] not in sessions:
+                    sessions.append(info["session_id"])
+                info["status"] = "closed"
         previous = state["status"]
         state["status"] = "completed"
-        state["closeout"] = {"at": now_iso(), "architecture": architecture, "note": note,
-                             "evidence_ref": evidence_ref, "metrics_ref": ctx.rel(metrics_path)}
+        state["closeout"] = {"at": now_iso(precise=True), "architecture": architecture, "note": note,
+                             "metrics_collected_at": metrics["collected_at"], "evidence_ref": evidence_ref, "metrics_ref": ctx.rel(metrics_path)}
         state["next_action"] = "aidf cleanup <id>"
         record(state, "closeout", None, previous, "completed")
     release_writer(ctx, execution_id)
@@ -591,6 +772,7 @@ def retain_evidence(ctx: Ctx, pkg: Path, state: dict, evidence_dir: Path, status
         "plan_revision": state["plan_revision"],
         "base_commit": state["base_commit"],
         "approval": state["approval"],
+        "completion_snapshot": state.get("completion_snapshot"),
         "acceptance": state["acceptance"],
         "retained_at": now_iso(),
         "sync": state["pending_sync"],
@@ -599,9 +781,10 @@ def retain_evidence(ctx: Ctx, pkg: Path, state: dict, evidence_dir: Path, status
             task_id: {
                 "phase": t["phase"], "worker": t["worker"], "reviewer": t["reviewer"],
                 "final_snapshot": t["current_snapshot"],
-                "reviews": [{k: r.get(k) for k in ("id", "type", "verdict", "target")} for r in t["reviews"]],
-                "evidence": [{k: e.get(k) for k in ("step", "status", "exit_code", "snapshot", "tests_total",
-                                                    "tests_failed", "at")} for e in t["evidence"]],
+                "reviews": [{k: r.get(k) for k in ("id", "type", "verdict", "target", "reviewer_session")}
+                            for r in t["reviews"]],
+                "evidence": [{k: e.get(k) for k in ("step", "profile", "step_sha256", "status", "exit_code",
+                                                    "snapshot", "tests_total", "tests_failed", "at")} for e in t["evidence"]],
                 "attempts": t["attempts"],
             } for task_id, t in state["tasks"].items()
         },
@@ -613,6 +796,11 @@ def retain_evidence(ctx: Ctx, pkg: Path, state: dict, evidence_dir: Path, status
 
 
 def cleanup(ctx: Ctx, execution_id: str, *, abandon: bool, confirm: str | None) -> dict:
+    with writer_guard(ctx):
+        return _cleanup(ctx, execution_id, abandon=abandon, confirm=confirm)
+
+
+def _cleanup(ctx: Ctx, execution_id: str, *, abandon: bool, confirm: str | None) -> dict:
     ensure_id(execution_id)
     try:
         pkg, mode = locate(ctx, execution_id)
@@ -657,8 +845,8 @@ def cleanup(ctx: Ctx, execution_id: str, *, abandon: bool, confirm: str | None) 
             metrics["status"] = "abandoned"
             atomic_write_json(safe_join(ctx.root, ctx.cfg["retention"]["metrics_dir"].rstrip("/"))
                               / f"{execution_id}.json", metrics)
-    release_writer(ctx, execution_id)
     shutil.rmtree(pkg)
+    release_writer(ctx, execution_id)
     return {"ok": True, "execution_id": execution_id, "removed": ctx.rel(pkg),
             "status": "abandoned" if abandon else "removed"}
 

@@ -19,19 +19,16 @@
 
 ## Shared contracts and invariants
 
-- `TowerUpgradeState { towerId, level }` is owned by `UpgradeService`; nothing else mutates it.
-- Save format version increments from 3 to 4; version 3 saves load with level 1.
+- Shared upgrade contract in [context/shared.md](context/shared.md).
+- Save compatibility in [context/persistence.md](context/persistence.md).
 
 ## Task index
 
-| Task | Title | Workstream | Depends on | Worker / reasoning | Review |
-|---|---|---|---|---|---|
-| T01 | Upgrade model and rules | gameplay | - | worker-strong / medium | full |
-| T02 | Persist upgrade state | persistence | T01 | worker-strong / high | strict |
-| T03 | Upgrade icons | assets | - | asset-generator / medium | asset-reviewer |
+- [T01](tasks/T01.md) — Upgrade model and rules
+- [T02](tasks/T02.md) — Persist upgrade state
+- [T03](tasks/T03.md) — Upgrade icons
 
 ## Validation strategy
 
-- Per task: `unity` profile (worker compile, orchestrator EditMode tests); T03 `visual-assets`.
 - Package: player build (closeout step), integration review of the save/upgrade contract.
 - Acceptance: manual play-test checklist.

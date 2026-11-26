@@ -23,7 +23,10 @@ All notable changes are documented here. The project follows semantic versioning
   refusal while packages are unfinished.
 - JSON schemas, reference documentation, Unity and .NET examples (illustrative).
 
-### Not included
+### Verification
 
-- Automated test suite (deferred by decision for this phase).
-- Verified runs against a real Codex runtime (see `docs/CODEX_COMPATIBILITY.md`).
+- Run `python3 -m unittest discover -s tests -v` for the installed CLI, lifecycle,
+  synthetic usage metrics, example routing, install/update and rollback checks.
+- Install or update the latest release with `./install.sh --target /path/to/project` or `./update.sh --target /path/to/project`.
+- See `docs/CODEX_COMPATIBILITY.md` for the runtime discovery result and the
+  pending model-backed smoke test and pilot.

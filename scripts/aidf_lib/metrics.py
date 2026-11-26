@@ -1,42 +1,40 @@
-"""Usage measurement: deterministic aggregation of workflow statistics and Codex session logs.
-
-Token usage is read from local Codex rollout files
-($CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl). The format is not a stable
-public contract, so parsing is defensive and every number states its method:
-
-* `token_usage_record` lines are per-response deltas, de-duplicated by
-  `response_id` (forked sessions copy parent lines).
-* Otherwise `event_msg/token_count` lines are used. Their `total_token_usage`
-  is cumulative, so only `last_token_usage` (one response) is summed, and
-  copies are de-duplicated by timestamp and cumulative total.
-
-`output_tokens` already includes `reasoning_output_tokens`, and
-`input_tokens` already includes `cached_input_tokens`; neither is added twice.
-Phase attribution uses state history time windows and is always "estimated".
-"""
+"""Aggregate usage from explicitly registered Codex rollout sessions."""
 
 from __future__ import annotations
 
 import json
 import os
-from datetime import timedelta
 from pathlib import Path
 
-from .common import parse_iso, now_iso
+from .common import AidfError, now_iso, parse_iso
 from .packages import Ctx
 
 FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens", "total_tokens")
 
 
 def _empty() -> dict:
-    return {key: 0 for key in FIELDS}
+    return dict.fromkeys(FIELDS, 0)
 
 
 def _add(acc: dict, usage: dict) -> None:
     for key in FIELDS:
-        value = usage.get(key)
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            acc[key] += int(value)
+        acc[key] += usage[key]
+
+
+def _totals(usage: dict) -> dict:
+    return {**usage, "uncached_input_tokens": usage["input_tokens"] - usage["cached_input_tokens"]}
+
+
+def _timestamp(value):
+    parsed = parse_iso(value) if isinstance(value, str) else None
+    return parsed if parsed is not None and parsed.tzinfo is not None else None
+
+
+def _require_timestamp(value, option):
+    parsed = _timestamp(value)
+    if parsed is None:
+        raise AidfError(f"{option} must be an ISO timestamp with a timezone")
+    return parsed
 
 
 def codex_home(ctx: Ctx) -> Path:
@@ -46,86 +44,238 @@ def codex_home(ctx: Ctx) -> Path:
     return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 
 
-def _iter_rollouts(home: Path, since) -> list[Path]:
-    files = []
-    for sub in ("sessions", "archived_sessions"):
-        base = home / sub
-        if not base.is_dir():
-            continue
-        for path in base.rglob("rollout-*.jsonl"):
-            try:
-                if since is None or path.stat().st_mtime >= since.timestamp() - 86400:
-                    files.append(path)
-            except OSError:
-                continue
-    return sorted(files)
+def _usage(value) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    usage = {key: value.get(key) for key in FIELDS}
+    if not all(type(count) is int and count >= 0 for count in usage.values()):
+        return None
+    if (usage["cached_input_tokens"] > usage["input_tokens"]
+            or usage["reasoning_output_tokens"] > usage["output_tokens"]):
+        return None
+    return usage
 
 
-def parse_rollout(path: Path) -> dict:
-    """Extract session metadata and per-response usage deltas from one rollout file."""
-    meta: dict = {"file": path.name, "models": set(), "events": [], "rate_limits": []}
-    records: list[dict] = []
-    counts: list[dict] = []
+def parse_rollout(path: Path, registered: set[str]) -> dict | None:
+    """Read usage only from a file whose session metadata contains a registered ID."""
+    meta = None
+    malformed = False
     try:
-        handle = open(path, "r", encoding="utf-8", errors="replace")
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                try:
+                    item = json.loads(line)
+                except json.JSONDecodeError:
+                    malformed = True
+                    continue
+                if not isinstance(item, dict) or not isinstance(item.get("payload"), dict):
+                    continue
+                kind, payload = item.get("type"), item["payload"]
+                at = _timestamp(item.get("timestamp"))
+                if meta is None:
+                    if kind != "session_meta":
+                        continue
+                    sid = payload.get("id")
+                    if not isinstance(sid, str) or sid not in registered:
+                        return None
+                    source = payload.get("source")
+                    subagent = isinstance(source, dict) and source.get("subagent")
+                    meta = {"id": sid, "started": at, "events": [], "limits": [], "last_model": None,
+                            "has_parent": bool(payload.get("parent_thread_id") or payload.get("forked_from_id")
+                                               or subagent)}
+                elif kind == "turn_context" and isinstance(payload.get("model"), str):
+                    meta["last_model"] = payload["model"]
+                elif kind == "token_usage_record":
+                    response = payload.get("response_id")
+                    usage = _usage(payload.get("usage"))
+                    if at and isinstance(response, str) and response and usage is not None:
+                        meta["events"].append((at, "response", response, usage, meta["last_model"]))
+                    else:
+                        malformed = True
+                elif kind == "event_msg" and payload.get("type") == "token_count":
+                    info = payload.get("info")
+                    if isinstance(info, dict):
+                        usage = _usage(info.get("total_token_usage"))
+                        if at and usage is not None:
+                            meta["events"].append((at, "cumulative", None, usage, meta["last_model"]))
+                        else:
+                            malformed = True
+                    if at and isinstance(payload.get("rate_limits"), dict):
+                        limits = {key: value.get("used_percent") for key, value in payload["rate_limits"].items()
+                                  if key in ("primary", "secondary") and isinstance(value, dict)}
+                        if limits:
+                            meta["limits"].append((at, {"at": at.isoformat(), **limits}))
     except OSError:
-        return meta
-    with handle:
-        for line in handle:
-            try:
-                item = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(item, dict):
-                continue
-            kind, payload, ts = item.get("type"), item.get("payload") or {}, item.get("timestamp")
-            if not isinstance(payload, dict):
-                continue
-            if kind == "session_meta" and "id" not in meta:
-                meta["id"] = payload.get("id")
-                meta["cwd"] = payload.get("cwd")
-                source = payload.get("source")
-                sub = source.get("subagent") if isinstance(source, dict) else None
-                spawn = sub.get("thread_spawn") if isinstance(sub, dict) else None
-                meta["subagent"] = bool(sub)
-                meta["parent_id"] = payload.get("parent_thread_id") or (spawn or {}).get("parent_thread_id")
-                meta["agent_role"] = payload.get("agent_role") or (spawn or {}).get("agent_role")
-                meta["agent_path"] = payload.get("agent_path") or (spawn or {}).get("agent_path")
-                meta["agent_nickname"] = payload.get("agent_nickname") or (spawn or {}).get("agent_nickname")
-                meta["forked_from_id"] = payload.get("forked_from_id")
-            elif kind == "turn_context" and isinstance(payload.get("model"), str):
-                meta["models"].add(payload["model"])
-                meta["last_model"] = payload["model"]
-                meta["last_effort"] = payload.get("effort") or payload.get("reasoning_effort")
-            elif kind == "token_usage_record":
-                usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else None
-                if usage and payload.get("response_id"):
-                    records.append({"key": f"r:{payload['response_id']}", "at": ts, "usage": usage,
-                                    "model": meta.get("last_model")})
-            elif kind == "event_msg" and payload.get("type") == "token_count":
-                info = payload.get("info") or {}
-                last, total = info.get("last_token_usage"), info.get("total_token_usage")
-                if isinstance(last, dict) and isinstance(total, dict):
-                    key = f"t:{ts}:{total.get('total_tokens')}:{total.get('input_tokens')}"
-                    counts.append({"key": key, "at": ts, "usage": last, "model": meta.get("last_model")})
-                limits = payload.get("rate_limits")
-                if isinstance(limits, dict):
-                    meta["rate_limits"].append({"at": ts, **{
-                        name: (limits.get(name) or {}).get("used_percent")
-                        for name in ("primary", "secondary") if isinstance(limits.get(name), dict)}})
-    meta["events"] = records if records else counts
-    meta["method"] = "token_usage_record" if records else ("token_count" if counts else None)
+        malformed = True
+    if meta is not None:
+        meta["malformed"] = malformed
     return meta
 
 
-def _within(path_value: str | None, root: Path) -> bool:
-    if not path_value:
-        return False
-    try:
-        Path(path_value).resolve().relative_to(root.resolve())
-        return True
-    except (ValueError, OSError):
-        return False
+def _session_rollouts(home: Path, registered: set[str]) -> dict:
+    sessions = {}
+    for name in ("sessions", "archived_sessions"):
+        for path in sorted((home / name).rglob("rollout-*.jsonl")):
+            log = parse_rollout(path, registered)
+            if log is None:
+                continue
+            sid = log["id"]
+            if sid not in sessions:
+                sessions[sid] = log
+                continue
+            previous = sessions[sid]
+            previous["events"].extend(log["events"])
+            previous["limits"].extend(log["limits"])
+            previous["malformed"] |= log["malformed"]
+            previous["has_parent"] |= log["has_parent"]
+            if log["started"] is not None:
+                previous["started"] = min(previous["started"] or log["started"], log["started"])
+    return sessions
+
+
+def _deltas(log: dict, start, end, accepted) -> tuple[list, set[str]]:
+    events = sorted((event for event in log["events"] if event[0] <= end), key=lambda event: event[0])
+    responses = [event for event in events if event[1] == "response" and event[0] >= start]
+    samples = [event for event in events if event[1] == "cumulative"]
+    issues = {"some rollout records are malformed"} if log["malformed"] else set()
+    if responses:
+        if any(sample[0] >= start for sample in samples):
+            issues.add("mixed response and cumulative records; cumulative coverage is uncertain")
+        return responses, issues
+    if log["has_parent"] and any(event[0] >= start for event in samples):
+        issues.add("cumulative records may contain a copied parent prefix")
+        return [], issues
+    previous = _empty() if log["started"] is not None and log["started"] >= start else None
+    previous_at = log["started"] if previous is not None else None
+    deltas = []
+    for at, kind, key, total, model in samples:
+        delta = {field: total[field] - previous[field] for field in FIELDS} if previous is not None else None
+        if at >= start:
+            if delta is None:
+                issues.add("missing cumulative baseline at the start of the window")
+            elif any(value < 0 for value in delta.values()):
+                issues.add("cumulative counters reset; skipped the ambiguous interval")
+            elif any(delta.values()):
+                if _usage(delta) is None:
+                    issues.add("inconsistent cumulative counter increments")
+                elif accepted is not None and at > accepted and (previous_at is None or previous_at < accepted):
+                    issues.add("a cumulative interval spans acceptance; its split is unknown")
+                    deltas.append((at, "cumulative-unallocated", key, delta, model))
+                else:
+                    deltas.append((at, kind, key, delta, model))
+        previous, previous_at = total, at
+    return deltas, issues
+
+
+def _registrations(state: dict) -> dict:
+    registered = {}
+
+    def remember(sid, role, model=None):
+        if isinstance(sid, str) and sid:
+            info = registered.setdefault(sid, {"roles": set(), "model": None})
+            info["roles"].add("reviewer" if role == "integration-reviewer" else role)
+            if model:
+                info["model"] = model
+
+    for event in state["history"]:
+        if event["event"] == "session":
+            remember(event.get("session"), event.get("role"), event.get("model"))
+    for info in state["sessions"]["workstreams"].values():
+        remember(info.get("session_id"), "worker", info.get("model"))
+    for info in state["sessions"]["other"]:
+        remember(info.get("session_id"), info.get("role"), info.get("model"))
+    for task in state["tasks"].values():
+        remember(task.get("worker_session"), "worker", task.get("actual_model"))
+        remember(task.get("reviewer_session"), "reviewer")
+        for review in task["reviews"]:
+            remember(review.get("reviewer_session"), "reviewer")
+    for review in state["integration"]["reviews"]:
+        remember(review.get("reviewer_session"), "reviewer")
+    return registered
+
+
+def _collect_usage(ctx: Ctx, registered: dict, start, end, accepted=None, phase_for=None, issues=()) -> dict:
+    counts = {"registered_sessions": len(registered), "sessions_with_evidence": 0,
+              "identifiable_responses": 0, "cumulative_intervals": 0}
+    if not registered:
+        return {"tokens": {"status": "unavailable", "reason": "no registered session IDs", **counts}}
+    home = codex_home(ctx)
+    if not home.is_dir():
+        return {"tokens": {"status": "unavailable", "reason": f"Codex home not found ({home.name})", **counts}}
+
+    sessions = _session_rollouts(home, set(registered))
+    warnings = set(issues)
+    events = []
+    for sid, log in sessions.items():
+        deltas, problems = _deltas(log, start, end, accepted)
+        warnings.update(problems)
+        if deltas:
+            counts["sessions_with_evidence"] += 1
+        elif not any(start <= row[0] <= end for row in log["events"]):
+            warnings.add("one or more registered sessions have no usage records in the window")
+        events.extend((sid, *event) for event in deltas)
+    if registered.keys() - sessions.keys():
+        warnings.add("one or more registered sessions have missing or unreadable rollouts")
+    if not events:
+        return {"tokens": {"status": "unavailable", "reason": "no attributable usage in the window",
+                           "coverage_issues": sorted(warnings), **counts}}
+
+    response_usage = {}
+    conflicted = set()
+    for _, _, _, response, usage, _ in events:
+        if response is not None and response_usage.setdefault(response, usage) != usage:
+            conflicted.add(response)
+    if conflicted:
+        warnings.add("duplicate response ID has conflicting usage; skipped ambiguous responses")
+    seen = set()
+    total, before, after, unallocated = _empty(), _empty(), _empty(), _empty()
+    by_model, by_phase = {}, {}
+    methods = set()
+    mismatches = set()
+    # Prefer the parent/root copy when attribution is ambiguous across files.
+    for sid, at, kind, response, usage, model in sorted(
+            events, key=lambda row: (sessions[row[0]]["has_parent"], row[1], row[0])):
+        if response is not None:
+            if response in seen or response in conflicted:
+                continue
+            seen.add(response)
+            counts["identifiable_responses"] += 1
+            methods.add("token_usage_record")
+        else:
+            counts["cumulative_intervals"] += 1
+            methods.add("cumulative_token_count")
+        _add(total, usage)
+        if accepted is not None:
+            bucket = unallocated if kind == "cumulative-unallocated" else (before if at <= accepted else after)
+            _add(bucket, usage)
+        _add(by_model.setdefault(model or "unknown", _empty()), usage)
+        phase = phase_for(sid, at) if phase_for else "unattributed"
+        _add(by_phase.setdefault(phase, _empty()), usage)
+        reported = registered[sid]["model"]
+        if reported and model and reported != model:
+            mismatches.add((sid, reported, model))
+
+    if not methods:
+        return {"tokens": {"status": "unavailable", "reason": "no unambiguous usage in the window",
+                           "coverage_issues": sorted(warnings), **counts}}
+    tokens = {"status": "partial" if warnings else "measured", "method": sorted(methods),
+              **counts, "totals": _totals(total), "by_model": by_model,
+              "by_phase": {"attribution": "estimated", **by_phase}}
+    if warnings:
+        tokens["coverage_issues"] = sorted(warnings)
+    if accepted is not None:
+        tokens.update(through_acceptance=_totals(before), after_acceptance=_totals(after))
+        if any(unallocated.values()):
+            tokens["unallocated_at_acceptance"] = _totals(unallocated)
+    if mismatches:
+        tokens["model_mismatches"] = [{"session": sid, "recorded": recorded, "actual": actual}
+                                     for sid, recorded, actual in sorted(mismatches)]
+    result = {"tokens": tokens, "cost": _cost(ctx, by_model)}
+    limits = sorted((sample for log in sessions.values() for sample in log["limits"]
+                     if start <= sample[0] <= end), key=lambda sample: sample[0])
+    if limits:
+        result["subscription_usage"] = {"first": limits[0][1], "last": limits[-1][1]}
+    return result
 
 
 def _windows(state: dict) -> dict:
@@ -151,16 +301,15 @@ def _windows(state: dict) -> dict:
     return windows
 
 
-def _phase_for(at, role: str, state: dict, windows: dict, prepared_at, closing_at) -> str:
+def _phase_for(at, role: str, windows: dict, prepared_at, closing_at) -> str:
     if at is None:
         return "unattributed"
     if prepared_at and at < prepared_at:
         return "planning_and_package_generation"
     if role in ("worker", "reviewer"):
-        for begin, end, phase in windows[role]:
-            if begin and at >= begin and (end is None or at <= end):
-                return phase
-        return f"{role}_other"
+        matching = {phase for begin, end, phase in windows[role]
+                    if begin and at >= begin and (end is None or at <= end)}
+        return matching.pop() if len(matching) == 1 else "unattributed"
     if closing_at and at >= closing_at:
         return "closeout"
     return "orchestration"
@@ -181,100 +330,6 @@ def _workflow_stats(state: dict) -> dict:
         "first_pass_review_rate": round(len(first_pass) / len(reviewed), 3) if reviewed else None,
         "integration_reviews": len(state["integration"]["reviews"]),
     }
-
-
-def collect(ctx: Ctx, pkg: Path, state: dict, since: str | None = None) -> dict:
-    created = parse_iso(_init_time(pkg) or state.get("created_at"))
-    start = parse_iso(since) if since else created
-    end = parse_iso(now_iso())
-    prepared_at = parse_iso(next((e["at"] for e in state["history"] if e["event"] == "prepare"), None))
-    closing_at = parse_iso(next((e["at"] for e in state["history"]
-                                 if e["event"] in ("await-acceptance", "closeout")), None))
-    result: dict = {
-        "execution_id": state["execution_id"], "mode": state["mode"], "status": state["status"],
-        "framework_version": state["framework_version"], "collected_at": now_iso(),
-        "window": {"start": start.isoformat() if start else None, "end": end.isoformat()},
-        "duration_seconds": int((end - created).total_seconds()) if created else None,
-        "workflow": _workflow_stats(state),
-    }
-    home = codex_home(ctx)
-    if not home.is_dir():
-        result["tokens"] = {"status": "unavailable", "reason": f"Codex home not found ({home.name})"}
-        return result
-
-    recorded: dict[str, str] = {}
-    requested: dict[str, str] = {}
-    for task in state["tasks"].values():
-        if task.get("worker_session"):
-            recorded[task["worker_session"]] = "worker"
-            if task.get("actual_model"):
-                requested[task["worker_session"]] = task["actual_model"]
-        if task.get("reviewer_session"):
-            recorded[task["reviewer_session"]] = "reviewer"
-    for info in state["sessions"]["workstreams"].values():
-        recorded.setdefault(info.get("session_id"), "worker")
-        if info.get("model"):
-            requested.setdefault(info.get("session_id"), info["model"])
-    for other in state["sessions"]["other"]:
-        recorded.setdefault(other.get("session_id"), other.get("role", "main"))
-
-    windows = _windows(state)
-    seen: set[str] = set()
-    totals = _empty()
-    by_model: dict[str, dict] = {}
-    by_phase: dict[str, dict] = {}
-    sessions = 0
-    calls = 0
-    methods = set()
-    mismatches = []
-    limits = []
-    for path in _iter_rollouts(home, start - timedelta(hours=1) if start else None):
-        meta = parse_rollout(path)
-        ids = {meta.get("id"), meta.get("agent_path"), meta.get("agent_nickname")} - {None}
-        role = next((recorded[i] for i in ids if i in recorded), None)
-        if role is None:
-            if not _within(meta.get("cwd"), ctx.root):
-                continue
-            agent_role = meta.get("agent_role") or ""
-            role = "reviewer" if "review" in agent_role else ("worker" if meta.get("subagent") else "main")
-        counted = False
-        for event in meta["events"]:
-            at = parse_iso(event.get("at"))
-            if at is None or (start and at < start) or at > end or event["key"] in seen:
-                continue
-            seen.add(event["key"])
-            counted = True
-            calls += 1
-            _add(totals, event["usage"])
-            model = event.get("model") or "unknown"
-            _add(by_model.setdefault(model, _empty()), event["usage"])
-            phase = _phase_for(at, role, state, windows, prepared_at, closing_at)
-            _add(by_phase.setdefault(phase, _empty()), event["usage"])
-        if counted:
-            sessions += 1
-            methods.add(meta["method"])
-            limits.extend(meta["rate_limits"])
-            for sid in ids:
-                if sid in requested and meta.get("last_model") and requested[sid] != meta["last_model"]:
-                    mismatches.append({"session": sid, "requested": requested[sid], "actual": meta["last_model"]})
-    if not calls:
-        result["tokens"] = {"status": "unavailable", "reason": "no matching Codex usage records in the window"}
-        return result
-    totals["uncached_input_tokens"] = totals["input_tokens"] - totals["cached_input_tokens"]
-    result["tokens"] = {
-        "status": "measured", "method": sorted(m for m in methods if m),
-        "note": "output_tokens include reasoning_output_tokens; input_tokens include cached_input_tokens",
-        "sessions": sessions, "model_calls": calls, "totals": totals, "by_model": by_model,
-        "by_phase": {"attribution": "estimated", **by_phase},
-    }
-    if mismatches:
-        result["tokens"]["model_mismatches"] = mismatches
-    result["cost"] = _cost(ctx, by_model)
-    if limits:
-        first, last = limits[0], limits[-1]
-        result["subscription_usage"] = {"note": "rate-limit window usage percent reported by Codex; "
-                                                "separate from token cost", "first": first, "last": last}
-    return result
 
 
 def _cost(ctx: Ctx, by_model: dict) -> dict:
@@ -299,9 +354,82 @@ def _cost(ctx: Ctx, by_model: dict) -> dict:
     return out
 
 
-def _init_time(pkg: Path) -> str | None:
-    path = pkg / "execution" / "init.json"
+
+
+def _init_metadata(pkg: Path) -> dict:
     try:
-        return json.loads(path.read_text(encoding="utf-8")).get("created_at")
-    except (OSError, json.JSONDecodeError):
-        return None
+        value = json.loads((pkg / "execution/init.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def collect(ctx: Ctx, pkg: Path, state: dict, since: str | None = None, *, closing=False) -> dict:
+    init = _init_metadata(pkg)
+    created = _timestamp(init.get("created_at")) or _timestamp(state.get("created_at"))
+    end = _require_timestamp(now_iso(precise=True), "collection time")
+    start = _require_timestamp(since, "--since") if since is not None else (
+        _timestamp(init.get("metrics_since")) or created
+    )
+    if start is None or start > end:
+        raise AidfError("metrics start must be a timestamp at or before collection")
+    acceptance = state["acceptance"]
+    accepted = None
+    boundary = None
+    if acceptance["required"]:
+        if (acceptance.get("ref") and state.get("completion_snapshot")
+                and acceptance.get("snapshot") == state["completion_snapshot"]):
+            accepted = _timestamp(acceptance.get("at"))
+            boundary = "user_acceptance" if accepted is not None else None
+    elif closing or state["status"] == "completed":
+        closeout = state.get("closeout") or {}
+        accepted = _timestamp(closeout.get("metrics_collected_at") or closeout.get("at")) or end
+        boundary = "technical_closeout"
+    if accepted is not None and not start <= accepted <= end:
+        accepted, boundary = None, None
+
+    registered = _registrations(state)
+    coverage = []
+    if not any(info["roles"] & {"main", "planner", "orchestrator"} for info in registered.values()):
+        coverage.append("no main, planner or orchestrator session is registered")
+    if since is None and not init.get("metrics_since"):
+        coverage.append("window starts at package creation; earlier planning may be excluded")
+    windows = _windows(state)
+    prepared = _timestamp(next((e["at"] for e in state["history"] if e["event"] == "prepare"), None))
+
+    def phase_for(sid, at):
+        roles = registered[sid]["roles"]
+        if "worker" in roles and "reviewer" in roles:
+            return "unattributed"
+        if "worker" in roles:
+            role = "worker"
+        elif "reviewer" in roles:
+            role = "reviewer"
+        else:
+            role = "main"
+        return _phase_for(at, role, windows, prepared, accepted)
+
+    return {
+        "execution_id": state["execution_id"], "mode": state["mode"], "status": state["status"],
+        "framework_version": state["framework_version"], "collected_at": end.isoformat(),
+        "window": {"start": start.isoformat(), "end": end.isoformat(),
+                   "accepted_at": accepted.isoformat() if accepted else None,
+                   "acceptance_boundary": boundary},
+        "duration_seconds": int((end - created).total_seconds()) if created else None,
+        "workflow": _workflow_stats(state),
+        **_collect_usage(ctx, registered, start, end, accepted, phase_for, coverage),
+    }
+
+
+def collect_direct(ctx: Ctx, session_ids: list[str], since: str | None, until: str | None) -> dict:
+    start = _require_timestamp(since, "--since")
+    end = _require_timestamp(until, "--until")
+    if end < start:
+        raise AidfError("--until must be at or after --since")
+    registered = {sid: {"roles": {"main"}, "model": None} for sid in session_ids}
+    return {
+        "mode": "direct",
+        "window": {"start": start.isoformat(), "end": end.isoformat(),
+                   "accepted_at": end.isoformat(), "acceptance_boundary": "explicit_end"},
+        **_collect_usage(ctx, registered, start, end, end),
+    }

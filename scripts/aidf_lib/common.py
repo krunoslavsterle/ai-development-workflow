@@ -36,8 +36,11 @@ class AidfError(Exception):
         self.details = details
 
 
-def now_iso() -> str:
-    return _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+def now_iso(*, precise: bool = False) -> str:
+    now = _dt.datetime.now(_dt.timezone.utc)
+    if not precise:
+        now = now.replace(microsecond=0)
+    return now.isoformat().replace("+00:00", "Z")
 
 
 def parse_iso(value: str | None) -> _dt.datetime | None:

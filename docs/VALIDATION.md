@@ -69,11 +69,19 @@ is insufficient.
 
 ## Evidence
 
-Every result is recorded in the execution state with its snapshot. Gates accept only
-passing evidence recorded for the current snapshot; any code change makes older evidence
-stale automatically. Validation must not modify non-ignored files - otherwise the helper
-warns, because the evidence no longer matches the tree. Keep build outputs Git-ignored or
-list them in `execution.snapshot_exclude`.
+Package validation records the profile, configured step fingerprint and Git snapshot.
+A task uses its assigned profile, and an integration run uses the resolved integration
+or closeout profile. Direct mode can select any configured profile.
+
+The fingerprint includes the command, owner, required flag, timeout and report
+configuration. A run with a different `--timeout` produces diagnostic evidence for
+that effective timeout. Gates require the configured timeout. Rerun old evidence
+entries without a profile and fingerprint before relying on them for a gate.
+For matching evidence, the latest result determines whether the step passes.
+
+If a validation run changes non-ignored files, its logs and command results remain
+available. Package validation fails without recording evidence for the run. Keep
+generated outputs Git-ignored or list them in `execution.snapshot_exclude`.
 
 At closeout an evidence summary (`retention.evidence_dir/<exec>.json`) and logs according
 to `retention.keep_logs` are retained before the package is removed.
@@ -86,3 +94,5 @@ Ordering is project policy, not a framework rule.
   (`orchestrator`) -> player build (`closeout`) -> manual visual check (`manual`).
 - Backend-style: build and unit tests (`worker`) -> independent review -> integration tests
   (integration profile).
+
+Package validation runs share a lock with completion, acceptance and closeout. These transitions wait for an active run before evaluating its evidence. On tasks with review disabled, completion resolves validation findings when the matching configured step passes on the submitted snapshot.

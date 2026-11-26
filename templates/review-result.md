@@ -1,12 +1,18 @@
-# Review <R01> — <Task ID>
+---
+execution_id: "<execution_id>"
+review_id: "<review_id>"
+tasks: ["<task_id>"]  # list every batch member, or use the scalar "integration"
+reviewed_snapshot: "<reviewed_snapshot>"
+verdict: "<PASS or FAIL>"
+blocking_finding_ids: []  # empty for PASS, at least one ID for FAIL
+---
+# Review <review_id> — <scope>
 
 <!-- Written by the reviewer to the review_ref given by `aidf task ... review-start`.
 Blocking findings need every field. Unresolved earlier findings keep their original IDs. -->
 
-- Task: <T01> · Review type: <full | delta | integration> · Policy: <full | strict | batch>
+- Review type — <full, delta, batch or integration>
 - Baseline snapshot: <base>
-- Reviewed snapshot: <target>
-- Decision: <PASS | FAIL>
 - Scope expansion reason: <only for a delta review that looked beyond the delta, else omit>
 
 ## Blocking findings

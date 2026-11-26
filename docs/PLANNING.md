@@ -17,17 +17,16 @@ Do not re-investigate what is documented; verify it where the plan depends on it
 |---|---|---|
 | `implementation-plan.md` | `implementation-overview.md` | one global overview per increment; no per-task implementation detail |
 | `context.md` or `context/<name>.md` | `implementation-context.md` | the planner's reusable analysis |
-| `tasks/<id>.md` | `task-implementation-plan.md` / `local-task-specification.md` | one per task |
+| `tasks/<id>.md` | `task-implementation-plan.md` | one per task |
 | `manifest.yaml` | `execution-manifest.yaml` | approved execution plan (routing, dependencies, context) |
 | `execution/state.json` | `execution-state.json` | runtime state, created by `aidf prepare` |
 
-Task plan versus local specification: with a local provider the task plan written in
-`tasks/<id>.md` *is* the execution specification. With an external provider the approved
-task plan lives in the provider and is exported into `tasks/<id>.md` using
-`local-task-specification.md`. There is never a second copy in the package.
+Use the same task specification for local and external providers. For external
+requirements, record the approved source ID and revision in that specification.
+The manifest holds routing and required or optional context references. Keep
+shared contracts in the context file used by the affected worker and reviewer.
 
-A template is a structure, not a mandate to fill every section. Keep identity, acceptance
-criteria, contracts, scope and validation; drop inapplicable sections.
+Keep identity, acceptance criteria, task-specific contracts, scope and required tests. Omit inapplicable sections.
 
 ## Task breakdown
 
@@ -99,8 +98,8 @@ Standalone packages carry the same fields in the front matter of `task.md`
 
 ## Approval and preparation
 
-1. `aidf validate <id>` until clean.
-2. Approval per project rules; record `source.approval_ref` (who/where/when).
+1. Obtain approval per project rules and record `source.approval_ref`.
+2. Run `aidf validate <id>` and fix errors.
 3. `aidf prepare <id>`: validates again, records spec hashes, manifest hash, Git baseline
    snapshot, plan revision and approval, and creates `execution/state.json` (`prepared`).
 
@@ -110,10 +109,9 @@ The package is derived working content, never a new requirements source.
 
 Change only the affected files, increment `source.plan_revision`, get approval, run
 `aidf prepare <id> --refresh`. Effects: new tasks are added; untouched pending tasks are
-removed when dropped from the plan (tasks with progress cannot be removed); routing changes
-apply to tasks not in progress; tasks whose specification changed are reopened; attempt
-counters and retry budgets are never reset. A manifest change without a new plan revision
-is refused.
+removed when dropped from the plan. Tasks with progress remain in the package. A changed
+task contract or routing reopens affected tasks and their dependents. Attempt counters and
+retry budgets carry forward. Changed plan inputs require a new revision.
 
 ## Durable architecture knowledge
 
@@ -128,6 +126,8 @@ docs/architecture/
   decisions/           # ADRs
 ```
 
-Do not document every class. During closeout update only documents whose content changed.
+Include updates to affected architecture documents in the reviewed task before technical completion.
 Execution context is temporary; the architecture map is permanent. There is no memory
 agent and packages are not archived.
+
+Refreshing a changed increment overview reopens all tasks with progress. Reflect revised requirements in their specifications or required context. A revised fix limit includes previously approved extensions and preserves attempts already spent.

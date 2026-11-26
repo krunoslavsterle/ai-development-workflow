@@ -8,6 +8,7 @@ report. Counts are never guessed.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import glob
 import json
 import os
@@ -19,9 +20,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from .common import AidfError, now_iso, safe_join
-from .packages import Ctx, locate
-from .state import load_state, mutate, package_gate_steps, record
-from .manifest import validate_manifest
+from .packages import Ctx, load_prepared_plan, locate, validation_guard
+from .state import load_state, mutate, package_gate_steps, record, validation_step_sha
 
 MAX_ERRORS = 10
 MAX_MESSAGE = 300
@@ -109,7 +109,7 @@ def run_step(ctx: Ctx, step: dict, log_path: Path, env_extra: dict, timeout: int
     result_file.unlink(missing_ok=True)
     env = os.environ.copy()
     env.update({"AIDF_RESULT_FILE": str(result_file), "AIDF_PROJECT_ROOT": str(ctx.root), **env_extra})
-    limit = timeout or step["timeout_seconds"]
+    limit = step["timeout_seconds"] if timeout is None else timeout
     log_path.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     status, exit_code = "failed", None
@@ -179,18 +179,31 @@ def _kill(proc: subprocess.Popen) -> None:
 def run_validation(ctx: Ctx, execution_id: str | None, task_id: str | None, *, profile: str | None,
                    steps: list[str] | None, owner: str | None, integration: bool, keep_going: bool,
                    timeout: int | None) -> dict:
+    with validation_guard(ctx, execution_id) if execution_id else nullcontext():
+        return _run_validation(ctx, execution_id, task_id, profile=profile, steps=steps, owner=owner,
+                               integration=integration, keep_going=keep_going, timeout=timeout)
+
+
+def _run_validation(ctx: Ctx, execution_id: str | None, task_id: str | None, *, profile: str | None,
+                   steps: list[str] | None, owner: str | None, integration: bool, keep_going: bool,
+                   timeout: int | None) -> dict:
+    if timeout is not None and timeout <= 0:
+        raise AidfError("validation timeout must be a positive number of seconds")
     target = "direct"
     pkg = state = None
     if execution_id:
         pkg, mode = locate(ctx, execution_id)
         state = load_state(pkg)
+        manifest = load_prepared_plan(ctx, pkg, mode, state)
+        if state["status"] == "completed":
+            raise AidfError("cannot validate a completed package")
+        plan_revision = state["plan_revision"]
         if integration:
-            manifest, errors, _ = validate_manifest(ctx.root, ctx.cfg, pkg, mode, check_git=False)
-            if errors:
-                raise AidfError("manifest does not validate", errors=errors)
             profile_name, selected = package_gate_steps(ctx.cfg, state, manifest)
             if not selected:
                 raise AidfError("no integration/closeout validation steps configured")
+            if profile is not None and profile != profile_name:
+                raise AidfError(f"integration must use its configured validation profile '{profile_name}'")
             target = "integration"
         else:
             if not task_id:
@@ -202,7 +215,9 @@ def run_validation(ctx: Ctx, execution_id: str | None, task_id: str | None, *, p
             task = state["tasks"][task_id]
             if task["phase"] in ("pending", "completed"):
                 raise AidfError(f"task {task_id} is '{task['phase']}'; validation evidence is recorded only for active tasks")
-            profile_name, prof = _profile(ctx, profile or task["validation_profile"])
+            profile_name, prof = _profile(ctx, task["validation_profile"])
+            if profile is not None and profile != profile_name:
+                raise AidfError(f"task {task_id} must use its assigned validation profile '{profile_name}'")
             selected = [s for s in prof["steps"] if s["owner"] != "closeout"]
             target = task_id
     else:
@@ -246,20 +261,27 @@ def run_validation(ctx: Ctx, execution_id: str | None, task_id: str | None, *, p
         if task_id and target != "integration":
             env["AIDF_TASK_ID"] = task_id
         summary = run_step(ctx, step, log_path, env, timeout)
+        summary["step_sha256"] = validation_step_sha(step, timeout)
         summary["log_ref"] = ctx.rel(log_path)
         summary["snapshot_ref"] = snapshot
         results.append(summary)
         if summary["status"] != "passed":
             failed = True
-    after = ctx.snapshot()
-    if pkg is not None:
+    changed = ctx.snapshot() != snapshot
+    if changed and pkg is not None:
+        failed = True
+    if pkg is not None and not changed:
         with mutate(pkg) as state:
+            load_prepared_plan(ctx, pkg, mode, state)
+            if state["plan_revision"] != plan_revision:
+                raise AidfError("plan revision changed during validation; rerun against the prepared revision")
             holder = state["integration"] if target == "integration" else state["tasks"][task_id]
             for summary in results:
                 if summary["status"] == "not_executed":
                     continue
                 holder["evidence"].append({
-                    "step": summary["step"], "status": summary["status"], "exit_code": summary["exit_code"],
+                    "step": summary["step"], "profile": profile_name, "step_sha256": summary["step_sha256"],
+                    "status": summary["status"], "exit_code": summary["exit_code"],
                     "snapshot": snapshot, "log_ref": os.path.relpath(ctx.root / summary["log_ref"], pkg),
                     "tests_total": summary.get("tests_total"), "tests_failed": summary.get("tests_failed"),
                     "duration_seconds": summary["duration_seconds"], "at": now_iso(),
@@ -268,8 +290,8 @@ def run_validation(ctx: Ctx, execution_id: str | None, task_id: str | None, *, p
                    profile=profile_name, result="passed" if not failed else "failed")
     out: dict = {"ok": not failed, "target": target, "profile": profile_name,
                  "status": "passed" if not failed else "failed", "snapshot_ref": snapshot, "steps": results}
-    if after != snapshot:
-        out["warning"] = ("validation changed the working tree (non-ignored files); evidence does not match the "
-                          "current snapshot - ignore build outputs or configure execution.snapshot_exclude")
+    if changed:
+        out["warning"] = ("validation changed the working tree (non-ignored files); no package evidence was recorded. "
+                          "Ignore generated outputs or configure execution.snapshot_exclude.")
     return out
 

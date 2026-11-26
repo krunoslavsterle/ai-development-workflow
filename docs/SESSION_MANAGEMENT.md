@@ -16,12 +16,12 @@ Agents are Codex subagents. Tool names depend on the runtime's multi-agent versi
 
 Rules:
 
-- Always pass `agent_type` (role name) explicitly.
-- Never inherit the parent conversation: v2 `fork_turns: "none"` (its default is `"all"`),
-  v1 leave `fork_context` false (default).
-- Pass `model` and `reasoning_effort` from the helper's `spawn` block. The generic agent
-  files lock no model, so these spawn parameters are effective. If the runtime rejects them
-  or no model is mapped, the helper output says so; report it, do not assume.
+- Use the role from `spawn.agent_type` with the runtime's role parameter. If the
+  runtime cannot select the required role, report that limitation.
+- Request a fresh context. Use `fork_turns: "none"` where available or turn off
+  `fork_context` on surfaces that expose it.
+- Map the brief's model and reasoning to the supported runtime arguments. Confirm
+  what the runtime actually selected when the surface reports it.
 - Use only the tools the runtime actually offers. If subagents are unavailable, the main
   session cannot provide independent review; block and report instead of self-reviewing.
 
@@ -48,10 +48,15 @@ result and review files, which the orchestrator never retells.
 
 ## Worker reuse
 
-When the next task is in the same workstream with the same worker and reasoning, `aidf next`
-and `start` return `reuse_session`: send the new task reference to that session. The same
-worker fixes its own findings. Workers are not closed after each turn.
+For related tasks, `next` and `start` use the same reuse check. The workstream and
+agent must match, and explicit model and reasoning requirements must match recorded
+runtime values after fallback. With an inherited default, reuse can keep a session
+that originally inherited that setting. The helper cannot tell whether the runtime's
+default changed after the session started. An explicitly mapped model with no
+recorded actual model requires a fresh session or an updated registration.
 
+A compatible worker gets a short message for its own fix. A replacement gets the
+specification and context references, validation steps, findings and checkpoint.
 Start a new session (minimal checkpoint, same retry budget) when:
 
 - the task belongs to an unrelated system;
@@ -64,9 +69,17 @@ No fixed token threshold is used for reuse decisions before real measurements ex
 
 ## Reviewer reuse
 
-Every task gets a reviewer session independent of all worker sessions (`aidf session`
-refuses to register a worker session as reviewer). The same reviewer handles all re-reviews
-of that task while useful and available; afterwards it can be closed.
+Register the reviewer after `review-start` and before recording a verdict. A returned
+`reuse_session` or explicit `review-start --session ID` already binds the round.
+For a batch, register the reviewer once against any member after starting the
+batch review. For integration, use
+`aidf session <exec> --role integration-reviewer --id <session-id>`.
+
+The helper compares the recorded IDs with active worker sessions and previous
+workers on the reviewed tasks. Use the actual runtime session ID throughout.
+The CLI trusts the ID supplied by the orchestrator. The session bound to a round
+is retained even if the active session is closed. To replace a reviewer, restart
+the review after resubmission or start a new integration round.
 
 ## Checkpoints
 
@@ -88,11 +101,13 @@ write a checkpoint automatically.
 5. lists recorded sessions - verify they still exist in the runtime;
 6. returns the first unfinished steps.
 
-Completed steps are never repeated. A session that cannot be resumed is replaced by a new
-one with the checkpoint; never claim that earlier context survived. Earlier test results are
-never presented as valid for a new snapshot: evidence is bound to its snapshot, and gates
-only accept evidence for the current one. Stale tasks are rebound with `resubmit` and
-reviewed again.
+Check session availability in the runtime before following up. If a worker is
+unavailable, clear its active registration with `aidf session <exec> --close <id>`.
+For a task already implementing or fixing, `aidf checkpoint <exec> <task>` returns
+a replacement brief without taking another fix attempt. Register the replacement
+and carry on with that attempt. If the reviewer for an open round is unavailable,
+resubmit and start a replacement review. For a batch, resubmit the members
+together. Recover stale snapshots through resubmission and review.
 
 ## Prompt caching and compaction
 

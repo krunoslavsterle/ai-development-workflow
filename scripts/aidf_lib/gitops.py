@@ -75,7 +75,8 @@ def capture_snapshot(root: Path, exclude: list[str] | None = None) -> str:
     with tempfile.TemporaryDirectory(prefix="aidf-index-") as tmp:
         tmp_index = Path(tmp) / "index"
         if index_path.exists():
-            shutil.copyfile(index_path, tmp_index)  # keeps stat cache; faster `add -A`
+            # Git uses the index timestamp to detect racy cached file stats.
+            shutil.copy2(index_path, tmp_index)
         env = {"GIT_INDEX_FILE": str(tmp_index)}
         git(root, "add", "-A", "--", ".", env=env)
         for pattern in exclude or []:

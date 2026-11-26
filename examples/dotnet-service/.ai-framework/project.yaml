@@ -38,6 +38,9 @@ workflow:
   require_manual_acceptance: false      # merged through normal PR review instead
   standalone_requires_approval: false
 
+execution:
+  snapshot_exclude: [docs/development/evidence/]  # package outputs, including closeout retries
+
 retention:
   evidence_dir: docs/development/evidence/   # committed evidence summaries
   keep_logs: failed

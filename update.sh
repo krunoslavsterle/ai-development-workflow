@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Update (or roll back) an installed AI Development Framework to a Git tag or commit.
+# Update (or roll back) an installed AI Development Framework to the latest stable release.
 #
-#   update.sh --version <tag|commit> [--target <project-dir>] [--dry-run]
+#   update.sh [--version <tag|commit>] [--target <project-dir>] [--dry-run]
 #
 # Stops without changes on locally modified managed files, project-owned
 # conflicts or unfinished execution packages. Rollback: update to the previous

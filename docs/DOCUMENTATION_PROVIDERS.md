@@ -6,8 +6,9 @@ external provider; Standalone and Direct work never need one unless project rule
 ## Local provider (`documentation.provider: local`)
 
 Requirements and task sources are files in the repository (`documentation.requirements`,
-`documentation.task_source`). Status changes are ordinary documentation edits done during
-closeout, if the project tracks status in files at all.
+`documentation.task_source`). If the project tracks status in files, include those edits
+in the reviewed task before technical completion. Record the sync reference once the
+reviewed update exists.
 
 ## External provider (`documentation.provider: external`)
 

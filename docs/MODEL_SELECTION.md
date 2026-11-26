@@ -30,7 +30,7 @@ model that passes the first review. Do not force weak models because of unit pri
 | reviewer / high | complex or critical systems; default for `strict` |
 
 The planner uses a capable model with reasoning matched to the increment's complexity.
-Record the justification for non-default profiles in the task plan.
+Explain non-default assignments in the overview when they need an approval decision.
 
 ## Mapping logical profiles to real models
 
@@ -49,19 +49,20 @@ models:
     reviewer:      { model: <capable-model>, reasoning: [medium, high] }
 ```
 
-`aidf` resolves each assignment to spawn parameters (`agent_type`, `model`,
-`reasoning_effort`, `fork_turns: none`); `aidf model <agent> --reasoning <level>` shows the
-result. The orchestrator passes them to `spawn_agent`, which makes the selection effective
-(precedence in Codex: agent file model > spawn parameters > `agents.default_subagent_*` >
-parent model).
+`aidf model <agent> --reasoning <level>` shows the resolved role, model, reasoning
+and fresh-context request. Translate those fields to the parameters your spawn
+tool actually exposes. If a project agent file locks the model or reasoning to
+a value that conflicts with the assignment, resolve the reported conflict before
+spawning. The generic agent files leave both settings open.
 
 - No `model` for an agent: the runtime default subagent/parent model is used and `aidf`
   says so in `notes`. Projects that want separate models must map them.
 - `reasoning` lists supported levels. A requested level that is not listed triggers
   `fallback`: `escalate` uses the next higher supported level, `parent` inherits the
   runtime default, `block` refuses (re-plan or change the mapping).
-- Record the actual model with `aidf session ... --model`. `aidf metrics` compares it with
-  the model seen in Codex logs and reports mismatches.
+- Record the runtime-reported model and reasoning with `aidf session ... --model`
+  and `--reasoning`. The requested assignment is stored separately. When a
+  runtime field is unavailable, leave it unset.
 
 The main session (planner or orchestrator) runs on the model the user starts Codex with,
 e.g. `codex -m <model> -c model_reasoning_effort="low"` for an economical orchestrator.

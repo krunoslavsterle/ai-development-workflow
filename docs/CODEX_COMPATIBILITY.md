@@ -1,8 +1,8 @@
 # Codex compatibility
 
-Facts verified against the Codex CLI source at tag `rust-v0.172.0` (November 2026) and
-its release notes. Not yet verified by running Codex against this framework; see "Runtime
-verification" below.
+From the framework checkout,
+run `./install.sh --target /path/to/smoke-project`.
+Record the installed `source_revision` and the Codex version with the results.
 
 ## Minimum version
 
@@ -37,16 +37,12 @@ a separate sandboxed session or worktree.
 
 ## Subagent tools
 
-See `SESSION_MANAGEMENT.md` for the v1/v2 tool table. Important defaults:
-
-- v2 `spawn_agent` forks the **whole parent conversation** unless `fork_turns: "none"` is
-  passed - the framework always passes it.
-- `agent_type` must be passed explicitly (the tool description tells models to omit it
-  otherwise).
-- Model precedence: agent file > spawn `model`/`reasoning_effort` >
-  `agents.default_subagent_model`/`default_subagent_reasoning_effort` > parent.
-- `[agents] max_depth` (v1) limits nesting; the template sets `1` (main session -> workers
-  and reviewers).
+Read the tool descriptions on the target surface and pass the role from
+`spawn.agent_type` through its role selector. Use the surface's fresh-context
+argument where available. Keep [session management](SESSION_MANAGEMENT.md) at
+hand for runtime-specific syntax. The generic agent TOMLs leave model selection
+to the project mapping and runtime. Record the actual model and reasoning when
+the surface exposes them.
 
 ## Skills
 
@@ -60,21 +56,57 @@ used, which matches the framework's progressive loading. Invoke explicitly with
 `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl`; subagents have their own files with
 `session_meta.source.subagent`. Used by `aidf metrics` (`METRICS.md`).
 
-## Runtime verification checklist
+## Verification for 1.0
 
-Automated tests cover the helper, installer and contracts with fixtures. Before relying on
-the framework in a project, run these smoke checks with a real Codex runtime and record
-the results:
+Run `python3 -m unittest discover -s tests -v`. The suite covers the installed
+helper and synthetic execution and metrics fixtures. It also checks install,
+update, rollback, and .NET/Unity example routing. Fixture checks use real Git
+commits and synthetic project data.
 
-1. Agent discovery: `/agents` (or ask Codex to list agent types) shows the five agents.
-2. Skill discovery: `/skills` lists the seven framework skills.
-3. Model mapping: `aidf model worker-weak --reasoning medium`, spawn with those parameters,
-   compare with `aidf metrics` (`model_mismatches`).
-4. Delegation: spawn `worker-strong` with `fork_turns: "none"`; confirm the child does not
-   see the parent conversation.
-5. Worker follow-up and reviewer follow-up on existing sessions.
-6. Context isolation: the worker reads only the brief's paths.
-7. Resume: interrupt the main session, start a new one, run `aidf resume <exec>`.
+| Check | Observed result |
+|---|---|
+| Local CLI version | `codex-cli 0.172.0` |
+| Local feature flags | `multi_agent=true`, `multi_agent_v2=false` |
+| Local trust and skill discovery | `config/read` showed `trust_level=trusted` for the temporary project. `skills/list` returned all seven enabled framework skills. |
+| Local role discovery | The agent TOMLs passed syntax and fixture checks. The stdio app-server accepted skill and configuration queries. This probe found no `agents/list` method. Runtime discovery of custom roles remains pending. |
+| Collaboration tool on the implementation surface | `spawn_agent` exposes `model`, `reasoning_effort` and `fork_turns`. Follow-up uses `followup_task(target, message)`. The available spawn tool has no `agent_type` field. |
+| Live delegated turns | Pending on a surface with custom role selection and an approved model budget. |
 
-Non-interactive smoke runs: `codex exec --json -C <project> "<prompt>"` (JSONL events
-include `collab_tool_call` items for subagent activity).
+The setup checks used local metadata and fixtures. Unity, .NET project builds,
+external provider operations and model-backed delegation each require their own
+runtime verification.
+
+## Bounded model-backed smoke test
+
+Use one disposable consumer project and a small budget approved for that surface.
+
+1. Check the runtime role catalog for all five framework roles. Record the
+   actual role selector, fresh-context argument and follow-up command.
+2. Put a harmless marker in the parent context. Start `worker-strong` in a fresh
+   context using a role selected by the runtime. Send a tiny brief with a fixed
+   response request. Keep the marker out of the brief. Ask the worker whether
+   it can identify the marker and inspect the result.
+3. Start a distinct reviewer. Send each agent one short follow-up using its
+   existing ID. Verify the worker and reviewer IDs differ. Compare the runtime's
+   reported model and reasoning with the assignment where those fields are available.
+4. Record results by check. Leave unobservable fields pending and report any
+   missing role or fresh-context capability before the pilot.
+
+## Pilot and release decision
+
+The technical fixture checks support a local release candidate. Start the
+controlled pilot once the target surface passes the bounded delegation smoke.
+Start with a small correction to a domain rule with a deterministic regression
+test. Use Direct as the baseline and a Standalone package for the framework run.
+For Increment, use a small change with two dependent tasks and one cross-task
+check. Compare it with the project's ordinary execution flow for that change.
+Use separate sessions and clean worktrees from the same base. Keep the criteria
+and validation scope equal within each comparison.
+
+Record the task, difficulty, mode, revision, contributing session IDs, start
+before planning and accepted snapshot or result. Include fixes, reviews,
+escalations, and blocked or abandoned attempts. Compare total and cached tokens,
+first-pass review rate and coverage limitations. See [measurement instructions](METRICS.md).
+
+Record results before making claims about token savings or recommending model,
+reuse or batch changes. Record the exact tested commit in the release notes.

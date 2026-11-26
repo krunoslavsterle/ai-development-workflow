@@ -10,11 +10,12 @@ marked complete without them.
 from __future__ import annotations
 
 import contextlib
+import json
 from pathlib import Path
 from typing import Any, Iterator
 
 from . import framework_version
-from .common import AidfError, atomic_write_json, file_lock, load_json_file, now_iso
+from .common import AidfError, atomic_write_json, file_lock, load_json_file, now_iso, sha256_bytes
 
 STATE_SCHEMA_VERSION = 1
 
@@ -110,12 +111,13 @@ def new_state(*, execution_id: str, mode: str, manifest: dict, cfg: dict, spec_h
         "manifest_sha256": manifest_sha,
         "base_commit": (manifest.get("repository") or {}).get("base_commit"),
         "baseline_snapshot": baseline_snapshot,
+        "completion_snapshot": None,
         "created_at": now_iso(),
         "updated_at": now_iso(),
         "revision": 0,
         "approval": {"required": approval_required, "ref": source.get("approval_ref")},
         "acceptance": {"required": cfg["workflow"]["require_manual_acceptance"],
-                       "ref": None, "manual_checks": [], "at": None},
+                       "ref": None, "manual_checks": [], "at": None, "snapshot": None},
         "blocker": None,
         "next_action": "start package",
         "sessions": {"workstreams": {}, "other": []},
@@ -235,22 +237,54 @@ def latest_review(task: dict) -> dict | None:
     return task["reviews"][-1] if task["reviews"] else None
 
 
+def invalidate_package_completion(state: dict, *, keep_snapshot: bool = False) -> None:
+    if not keep_snapshot:
+        state["completion_snapshot"] = None
+    state["acceptance"].update(ref=None, manual_checks=[], at=None, snapshot=None)
+    integration = state["integration"]
+    integration.update(evidence=[], outstanding_findings=[])
+    for review in integration["reviews"]:
+        if review["verdict"] is None:
+            review.update(verdict="ABORTED", finished_at=now_iso())
+        review["superseded"] = True
+
+
 def review_required(task: dict) -> bool:
     return task["review_policy"] != "none"
 
 
-def evidence_gate(task_or_pkg: dict, steps: list[dict], snapshot: str) -> list[str]:
-    """Missing evidence for required steps at the given snapshot."""
+def validation_step_sha(step: dict, timeout: int | None = None) -> str:
+    definition = step if timeout is None else {**step, "timeout_seconds": timeout}
+    canonical = json.dumps(definition, sort_keys=True, separators=(",", ":"))
+    return sha256_bytes(canonical.encode("utf-8"))
+
+
+def has_validation_finding(holder: dict, step: dict) -> bool:
+    return (holder.get("review_policy") == "none" and step["owner"] != "closeout"
+            and f"V-{step['name']}" in holder["outstanding_findings"])
+
+
+def missing_validation(holder: dict, profile: str | None, steps: list[dict], snapshot: str) -> list[dict]:
     missing = []
     for step in steps:
-        if not step.get("required", True):
+        if not step.get("required", True) and not has_validation_finding(holder, step):
             continue
-        matches = [e for e in task_or_pkg["evidence"] if e["step"] == step["name"] and e.get("snapshot") == snapshot]
-        if not matches or matches[-1]["status"] != "passed":
-            last = matches[-1]["status"] if matches else "not_executed"
-            missing.append(f"validation step '{step['name']}' has no passing evidence at snapshot {snapshot[:12]} "
-                           f"(latest: {last})")
+        step_sha = validation_step_sha(step)
+        latest = next((entry for entry in reversed(holder["evidence"])
+                       if entry.get("profile") == profile and entry["step"] == step["name"]
+                       and entry.get("step_sha256") == step_sha and entry.get("snapshot") == snapshot), None)
+        if latest is None or latest["status"] != "passed":
+            missing.append({"name": step["name"], "owner": step["owner"],
+                            "latest": latest["status"] if latest else "not_executed"})
     return missing
+
+
+def evidence_gate(holder: dict, profile: str | None, steps: list[dict], snapshot: str) -> list[str]:
+    return [
+        f"validation step '{step['name']}' has no passing evidence at snapshot {snapshot[:12]} "
+        f"(profile: {profile}, latest: {step['latest']})"
+        for step in missing_validation(holder, profile, steps, snapshot)
+    ]
 
 
 def task_gate_steps(cfg: dict, task: dict) -> list[dict]:
@@ -260,7 +294,7 @@ def task_gate_steps(cfg: dict, task: dict) -> list[dict]:
     owners = {"worker", "orchestrator"}
     if cfg["workflow"]["reviewer_runs_validation"]:
         owners.add("reviewer")
-    return [s for s in profile["steps"] if s["owner"] in owners]
+    return [step for step in profile["steps"] if step["owner"] in owners or has_validation_finding(task, step)]
 
 
 def package_gate_steps(cfg: dict, state: dict, manifest: dict) -> tuple[str | None, list[dict]]:
@@ -298,7 +332,7 @@ def next_action_for(task: dict) -> str:
         "reviewing": "reviewer decides: review-pass or review-fail",
         "changes_requested": "fix-start (same worker unless escalated)",
         "fixing": "worker fixes, then submit",
-        "validating": "run orchestrator validation, then complete",
+        "validating": "aidf next shows remaining validation or complete",
         "completed": "none",
         "blocked": "resolve blocker, then unblock",
     }[phase]

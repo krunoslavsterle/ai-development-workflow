@@ -23,16 +23,13 @@ Version: see `VERSION` · Changes: `CHANGELOG.md`
 
 ## Install into a project
 
+Run this from a framework checkout with an existing Git project as the target.
+
 ```bash
-git clone <framework-repository-url> ~/src/ai-development-framework
-cd ~/Projects/my-project                     # a Git repository
-~/src/ai-development-framework/install.sh --version v1.0.0 --dry-run
-~/src/ai-development-framework/install.sh --version v1.0.0
-.ai-framework/scripts/aidf doctor
+./install.sh --target /path/to/project
 ```
 
-`--version` takes a tag or commit; content always comes from that Git revision, never from
-the framework's working tree. `--target <dir>` installs into another directory.
+The installer selects the highest stable `vMAJOR.MINOR.PATCH` tag on `origin`. Before the first stable release it uses the current tip of the remote default branch. A repository without `origin` uses its local stable tags and falls back to `HEAD`. Use `--dry-run` to preview the installation.
 
 Result (commit these files in your project):
 
@@ -50,16 +47,27 @@ files, custom agents and custom skills are never overwritten.
 
 ## Update or roll back
 
+From the framework checkout:
+
 ```bash
-~/src/ai-development-framework/update.sh --version v1.1.0 --dry-run
-~/src/ai-development-framework/update.sh --version v1.1.0
-~/src/ai-development-framework/update.sh --version v1.0.0      # roll back
+./update.sh --target /path/to/project
 ```
 
 Updates stop without changing anything when a managed file was modified locally, a new
 framework path collides with a project file, a path is unsafe (traversal/symlink), or
 unfinished execution packages exist. Changes are applied in a journaled transaction and
 rolled back on failure. Details: `docs/INSTALLATION.md`.
+
+## Test the framework
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+The suite installs the working sources from a disposable Git revision. The
+Unity and .NET example tests verify plan, configuration and routing. See the
+[Codex compatibility notes](docs/CODEX_COMPATIBILITY.md) for runtime evidence
+and the pilot procedure.
 
 ## Quick start
 

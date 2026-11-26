@@ -11,17 +11,13 @@ Maintainer/installation reference. Not runtime context for agents.
 
 ## Install
 
+From the framework checkout, run:
+
 ```bash
-git clone <framework-repository-url> ~/src/ai-development-framework
-cd ~/Projects/consumer-project
-~/src/ai-development-framework/install.sh --version v1.0.0
-# or: install.sh --version v1.0.0 --target ~/Projects/consumer-project
+./install.sh --target /path/to/project
 ```
 
-`--version` accepts a tag or commit (any Git revision). The installer exports that revision
-with `git archive`, so uncommitted framework changes are never installed. For testing
-unreleased work, commit it and pass the commit SHA. Options: `--dry-run`,
-`--no-bootstrap` (skip project-owned starter files).
+The installer selects the highest stable `vMAJOR.MINOR.PATCH` tag on `origin`. Before the first stable release it uses the current tip of the remote default branch. A repository without `origin` uses its local stable tags and falls back to `HEAD`. Use `--dry-run` to preview the installation.
 
 Installed (framework-managed, meant to be committed in the consumer repository):
 
@@ -39,9 +35,10 @@ After installing: edit `project.yaml`, then `.ai-framework/scripts/aidf doctor`.
 
 ## Update
 
+From the framework checkout:
+
 ```bash
-~/src/ai-development-framework/update.sh --version v1.1.0 --dry-run   # review the plan
-~/src/ai-development-framework/update.sh --version v1.1.0
+./update.sh --target /path/to/project
 ```
 
 Preflight (nothing changes when any check fails):
@@ -70,7 +67,7 @@ files that collide with new framework paths.
 
 ## Rollback
 
-- Update to the previous version: `update.sh --version v1.0.0` (same safety checks), or
+- Select an earlier locally available tag with `./update.sh --target /path/to/project --version <tag>` (same safety checks), or
 - restore the project's framework files from Git:
   `git restore --source=<commit> -- .codex/agents .agents/skills .ai-framework` (excluding
   your own extensions if they changed since).
@@ -85,6 +82,6 @@ delete project-owned files as you wish.
 ## Releasing the framework (maintainers)
 
 1. Update `VERSION` (semantic versioning) and `CHANGELOG.md`.
-2. Smoke-check install and update into a scratch project (`install.sh --dry-run`, then a real install).
+2. Run `python3 -m unittest discover -s tests -v` and the runtime checks in `CODEX_COMPATIBILITY.md`.
 3. Commit; create the tag `v<VERSION>` (the installer warns if tag and `VERSION` differ).
 4. Push and publish only after approval.

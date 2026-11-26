@@ -294,13 +294,25 @@ def validate_manifest(root: Path, cfg: dict, pkg: Path, mode: str, *, check_git:
                 errors.append(f"tasks.{task_id}.review_batch: required when review_policy is batch")
             if rt["validation_profile"] is None and profiles:
                 errors.append(f"tasks.{task_id}.validation_profile: no profile resolved")
-        batches: dict[str, set] = {}
+        batches: dict[str, list[str]] = {}
+        batch_for_task = {}
         for task_id, rt in resolved.items():
-            if rt["review_policy"] == "batch":
-                batches.setdefault(rt["review_batch"], set()).add(rt["reviewer"])
-        for batch, reviewers in batches.items():
-            if len(reviewers) > 1:
+            if rt["review_policy"] == "batch" and rt.get("review_batch"):
+                batch = rt["review_batch"]
+                batches.setdefault(batch, []).append(task_id)
+                batch_for_task[task_id] = batch
+        for batch, members in batches.items():
+            if len({resolved[tid]["reviewer"] for tid in members}) > 1:
                 errors.append(f"review batch '{batch}': all tasks must use the same reviewer")
+        if batches:
+            # A dependency on a batch member implicitly waits for every member's submission.
+            expanded = [{"id": tid, "depends_on": sorted({
+                member for dep in rt["depends_on"]
+                for member in batches.get(batch_for_task.get(dep), [dep])
+            })} for tid, rt in resolved.items()]
+            cycle = find_cycle(expanded)
+            if cycle:
+                errors.append(f"review batch dependency cycle {' -> '.join(cycle)}")
     manifest["_resolved"] = resolved
     manifest["_order"] = ids
     return manifest, errors, warnings

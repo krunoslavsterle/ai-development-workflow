@@ -16,8 +16,10 @@
     "status": {"enum": ["prepared", "running", "paused", "blocked", "awaiting_acceptance", "completed"]},
     "plan_revision": {"type": "string"},
     "manifest_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "package_contract_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "base_commit": {"type": "string"},
     "baseline_snapshot": {"type": "string"},
+    "completion_snapshot": {"type": ["string", "null"]},
     "created_at": {"type": "string"},
     "updated_at": {"type": "string"},
     "revision": {"type": "integer", "minimum": 0},
@@ -33,6 +35,7 @@
         "required": {"type": "boolean"},
         "ref": {"type": ["string", "null"]},
         "manual_checks": {"type": "array", "items": {"type": "string"}},
+        "snapshot": {"type": ["string", "null"]},
         "at": {"type": ["string", "null"]}
       }
     },
@@ -52,6 +55,8 @@
               "agent": {"type": "string"},
               "reasoning": {"type": ["string", "null"]},
               "model": {"type": ["string", "null"]},
+              "requested_model": {"type": ["string", "null"]},
+              "requested_reasoning": {"type": ["string", "null"]},
               "status": {"enum": ["active", "closed"]}
             }
           }
@@ -98,6 +103,8 @@
       "required": ["step", "status", "snapshot", "at"],
       "properties": {
         "step": {"type": "string"},
+        "profile": {"type": "string"},
+        "step_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
         "status": {"enum": ["passed", "failed", "timeout", "interrupted", "unavailable"]},
         "exit_code": {"type": ["integer", "null"]},
         "snapshot": {"type": "string"},
@@ -117,6 +124,7 @@
         "base": {"type": "string"},
         "target": {"type": "string"},
         "verdict": {"enum": [null, "PASS", "FAIL", "ABORTED"]},
+        "reviewer_session": {"type": "string"},
         "blocking": {"type": "array", "items": {"type": "string"}},
         "disputed": {"type": "array", "items": {"type": "string"}},
         "scope_expansion_reason": {"type": "string"}
@@ -142,6 +150,7 @@
         "actual_model": {"type": ["string", "null"]},
         "actual_reasoning": {"type": ["string", "null"]},
         "spec_sha256": {"type": "string"},
+        "plan_contract_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
         "attempts": {
           "type": "object",
           "required": ["implementation", "fix", "reviews", "escalations", "max_fix"],

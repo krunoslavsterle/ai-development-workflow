@@ -6,8 +6,10 @@
   "status": "running",
   "plan_revision": "1",
   "manifest_sha256": "828053c6ba7a6a4275cd25b37a43610b99fb392ba8fc272fea8418f3ad0aa60c",
+  "package_contract_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "base_commit": "e446ac4e07361bad1ac5db367d6179134664b45c",
   "baseline_snapshot": "ac0b6417e3da3dcdd5808222a8cffb9d9cf87181",
+  "completion_snapshot": null,
   "created_at": "2026-01-15T10:00:00Z",
   "updated_at": "2026-01-15T10:00:00Z",
   "revision": 10,
@@ -19,6 +21,7 @@
     "required": true,
     "ref": null,
     "manual_checks": [],
+    "snapshot": null,
     "at": null
   },
   "blocker": null,
@@ -31,6 +34,8 @@
         "status": "active",
         "session_id": "worker-backend-1",
         "model": "example-model",
+        "requested_model": "example-model",
+        "requested_reasoning": "medium",
         "at": "2026-01-15T10:00:00Z"
       }
     },
@@ -133,6 +138,7 @@
       "reviewer_session": "reviewer-T01",
       "actual_model": "example-model",
       "actual_reasoning": "medium",
+      "plan_contract_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "spec_sha256": "9b55e720bc466944bd9bffc53adc0306cf8b322fcd003851eb15ad3fa03de238",
       "attempts": {
         "implementation": 1,
@@ -148,6 +154,7 @@
       "reviews": [
         {
           "id": "R01",
+          "reviewer_session": "reviewer-T01",
           "ref": "execution/reviews/T01-R01.md",
           "type": "full",
           "base": "ac0b6417e3da3dcdd5808222a8cffb9d9cf87181",
@@ -167,6 +174,8 @@
       "evidence": [
         {
           "step": "build",
+          "profile": "default",
+          "step_sha256": "24caecf427c745ca13259864baebb361254690db4df8edaf27006ada4f0d147df",
           "status": "passed",
           "exit_code": 0,
           "snapshot": "322ad3dd8d52b5601ac906e763d3248a0bca2433",
@@ -199,6 +208,7 @@
       "reviewer_session": null,
       "actual_model": null,
       "actual_reasoning": null,
+      "plan_contract_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "spec_sha256": "899adb1e5b30924d30b8d7295accd79b0343ad228100cda45d47b474b26b9b6a",
       "attempts": {
         "implementation": 0,

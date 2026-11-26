@@ -1,73 +1,27 @@
 # {{TITLE}} — Implementation Overview
 
-<!-- Global plan of one increment. Write facts and decisions, not prose. Omit sections that do
-not apply, but never omit identity, approval, task index or validation strategy. Task-level
-detail belongs in tasks/<id>.md; reusable analysis belongs in context files. -->
+<!-- Keep the approval summary here. Use manifest.yaml for routing and context files for shared contracts. -->
 
-## Identity and approval
+- Execution {{EXECUTION_ID}} · Framework {{FRAMEWORK_VERSION}} · Git baseline {{BASE_COMMIT}}
+- Approved source and revision <reference>
+- Plan approval <reference or pending>
 
-| Field | Value |
-|---|---|
-| Execution ID | {{EXECUTION_ID}} |
-| Source increment | <provider id and revision> |
-| Plan revision | 1 |
-| Framework version | {{FRAMEWORK_VERSION}} |
-| Git baseline | {{BASE_COMMIT}} |
-| Approval | <pending / reference> |
+## Objective and scope
 
-## Objectives
+<Expected outcome, scope boundaries and requirement references.>
 
-- <Outcome the increment must deliver, traceable to an approved requirement ID>
+## Design decisions
 
-## Scope
+<Decisions, state ownership, significant risks and references to shared contracts.>
 
-- In scope: <...>
-- Out of scope: <...>
+## Tasks
 
-## Existing state
+- [T01](tasks/T01.md) — <outcome>
 
-<What exists today and what is reused. Cite paths; details go to the context file.>
+## Verification
 
-## Design preflight
+<Integration risks to check and any manual acceptance criteria. Configured validation lives in the manifest and project configuration.>
 
-- Assumptions verified in code: <...>
-- Approved constraints: <...>
-- Risks: <risk -> mitigation>
+## Open decisions
 
-## Architecture and ownership
-
-| Responsibility | Owner (system/component) | Notes |
-|---|---|---|
-| <state/lifecycle/data> | <component> | <new / existing> |
-
-## Shared contracts and invariants
-
-- Contract: <interface/data shape/event and its producer -> consumers>
-- Invariant: <rule every task must preserve>
-
-## Task index
-
-| Task | Title | Workstream | Depends on | Worker / reasoning | Review |
-|---|---|---|---|---|---|
-| T01 | <title> | core | - | worker-strong / medium | full |
-
-## Workstreams and model profiles
-
-| Workstream | Shared context | Worker / reasoning | Justification |
-|---|---|---|---|
-| core | context/shared.md | worker-strong / medium | <why this profile minimizes total cost to an accepted result> |
-
-## Validation strategy
-
-- Per task: <profile and owners, from project configuration>
-- Integration: <integration profile / focused integration review, if any>
-- Manual verification and acceptance: <...>
-
-## Open decisions and blockers
-
-- <Decision needed, owner. Unapproved product decisions are not made by the planner.>
-
-## Closeout
-
-- Architecture documents expected to change: <paths or "none">
-- Documentation synchronization: <provider records to update>
+<Decision, owner and impact. Omit when empty.>

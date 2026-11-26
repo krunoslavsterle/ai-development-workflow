@@ -1,51 +1,18 @@
 # <Task ID> — <Title>
 
-<!-- One coherent, independently verifiable unit. Do not split per class/DTO/method.
-Do not repeat shared context; reference it. Routing (worker, reviewer, context lists,
-validation profile) is authoritative in manifest.yaml; restate only the justification. -->
+- Execution <execution id> · Source <requirement IDs/revisions or local task>
 
-## Identity
+## Outcome
 
-- Task: <T01> · Execution: <execution id> · Plan revision: <n>
-- Source: <external task id / requirement IDs, or "local">
+<Verifiable change and the approved requirements that apply.>
 
-## Objective
+## Implementation
 
-<One or two sentences: the verifiable outcome.>
-
-## Relevant inputs
-
-- Required context: <context/shared.md, ...>
-- Requirements: <IDs + the exact approved statements that matter>
-
-## Existing implementation
-
-- `<path>` — <what exists and must be reused or preserved>
-
-## Required changes
-
-1. <Change, location, contract it must satisfy>
-
-## Technical contracts
-
-- <Signature / data shape / behavior other tasks rely on>
-
-## Scope boundaries
-
-- Do not: <out-of-scope areas, refactors, files owned by other tasks>
+- `<path>` · `<symbol>` — <entry point or contract to preserve>
+- <Task-specific behavior and scope boundaries. Refer to shared contracts by name.>
 
 ## Acceptance criteria
 
-- [ ] AC1: <observable, testable statement>
+- [ ] AC1 — <observable behavior and any required test>
 
-## Tests
-
-- <Required tests: type, location, cases>
-
-## Dependencies
-
-- <Task IDs and what they provide, or "none">
-
-## Worker assignment
-
-- Worker / reasoning: <worker-strong / medium> — <justification based on whole-task complexity and cost of rework>
+<!-- The manifest supplies dependencies, context paths, role assignment and validation routing. -->

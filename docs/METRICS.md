@@ -1,56 +1,73 @@
 # Usage measurement
 
-`aidf metrics <exec>` aggregates usage deterministically (no AI reads the logs).
-`aidf closeout` writes the result to `retention.metrics_dir/<exec>.json` before cleanup.
+`aidf metrics <exec>` reports package usage from recorded Codex sessions.
+`aidf closeout` retains the report in `retention.metrics_dir/<exec>.json`.
 
-## Workflow statistics (always available)
+## Package measurement window
 
-From the execution state: tasks, accepted tasks, review cycles, fix attempts, escalations,
-blocked tasks, first-pass review rate, integration reviews, duration.
+Record the start before planning or implementation. Pass an ISO timestamp with a
+timezone to `aidf init increment ... --metrics-since <timestamp>` or
+`aidf init standalone ... --metrics-since <timestamp>`. Register the main and any
+planner sessions with `aidf session <exec> --role main|planner --id <session-id>`.
+Continue registering workers and reviewers through the same CLI. Use stable
+runtime session or thread IDs from the logs. Replaced and closed workers remain
+in the package's registration history.
 
-## Token usage (when Codex logs are available)
+The saved start is reused at closeout. Without it the report starts at package
+creation and flags the potential omission of earlier planning. A one-off
+`aidf metrics <exec> --since <timestamp>` overrides the start for that report.
 
-Source: Codex rollout files under `$CODEX_HOME/sessions/` and `archived_sessions/`
-(default `~/.codex`; override with `metrics.codex_home`). Included sessions: those recorded
-with `aidf session`, plus sessions whose working directory is inside the project, limited to
-the package time window (package creation to now; `--since` widens it, e.g. to include
-planning that started earlier).
+When the package has a recorded acceptance for its completion snapshot, the
+report shows the window through that acceptance and usage after it through
+collection. For a package that finishes without manual acceptance, the
+technical boundary is the closeout measurement. An in-flight package without
+a final boundary reports usage through collection without an acceptance split.
+Cumulative intervals spanning acceptance are reported separately if their
+allocation cannot be determined.
 
-Counting rules:
+## Direct mode
 
-- Per-response `token_usage_record` lines are summed and de-duplicated by `response_id`.
-- Otherwise `token_count` events are used: `total_token_usage` is cumulative and is never
-  summed; only per-response `last_token_usage` is summed, de-duplicated across files because
-  forked/subagent sessions may copy parent lines.
-- `output_tokens` already include `reasoning_output_tokens`; `input_tokens` already include
-  `cached_input_tokens`. `uncached_input_tokens = input - cached`. Nothing is counted twice.
+Use an explicit window and the same rollout accounting without creating an
+execution package. Capture both timestamps from the work being compared.
 
-Reported: input, cached input, uncached input, output, reasoning output, total; per model;
-session count; model call count; and estimated per-phase totals:
-`planning_and_package_generation` (before `prepare`), `initial_implementation`,
-`fix_implementation`, `initial_review`, `delta_review`, `full_rereview`,
-`integration_review`, `orchestration`, `closeout`, plus `worker_other`/`reviewer_other`.
-Phase attribution uses state history time windows and session roles and is always marked
-`estimated`. Planning and package generation are not separable.
+```bash
+aidf metrics --session <session-id> --since <start-iso> --until <accepted-iso>
+```
 
-When logs are missing or unreadable the result says `unavailable` with a reason. Metrics are
-never invented.
+Repeat `--session` for each contributing session. A long-lived session belongs in
+the comparison only for the requested time window.
 
-## Cost
+## Counting and coverage
 
-`cost` is an API-price estimate only when `metrics.pricing` defines per-million-token
-prices for the models used; otherwise `unavailable`. Subscription usage is reported
-separately as the rate-limit percentages Codex logged (`subscription_usage`), never
-converted into cost.
+- The helper reads matching session IDs from local Codex rollout files under
+  `$CODEX_HOME/sessions/` and `archived_sessions/`. Use `metrics.codex_home` to
+  override the location. Paths, agent nicknames and the project working directory
+  do not establish ownership.
+- Stable response IDs deduplicate copied answers. In a cumulative-only rollout,
+  each numeric field is the increment from the previous sample. An identical
+  counter contributes zero. If the session began before the requested window,
+  counting starts with a known prior sample.
+- A counter reset, ambiguous copied parent history, malformed record, or mixed
+  format can leave gaps. The report retains attributable usage and marks coverage
+  `partial`. With no attributable records the report is `unavailable`. Rate-limit
+  events do not count as responses.
+- Output includes reasoning tokens. Input includes cached tokens. Uncached input
+  equals input minus cached input. The report distinguishes registered sessions,
+  sessions with usage evidence, identifiable responses and cumulative intervals.
+  A cumulative interval can contain more than one response.
+- Workflow counts come from state and include review cycles, fix attempts,
+  escalations and first-pass review rate. Phase attribution is an estimate from
+  state history. Planning and package generation share one bucket. Events with
+  ambiguous phase attribution appear as `unattributed`.
 
-## Cross-checking
+## Cost and comparisons
 
-`ccusage codex session --json` (ccusage 20+, if installed) reads the same logs and can be used
-to cross-check totals. The log format is not a stable public contract; if a Codex update
-changes it, `aidf metrics` reports `unavailable` instead of wrong numbers.
+`cost` estimates API charges when `metrics.pricing` covers the models recorded
+in the logs. Input is priced by its cached and uncached portions. Output is priced
+once, including reasoning. Read coverage alongside all cost estimates.
+Subscription limit samples are reported separately.
 
-## Interpreting results
-
-Token savings of the framework must be confirmed by measuring real projects over several
-increments (compare cost until accepted result and first-pass review rate). Fixture tests
-only prove that counting is correct.
+Compare the same acceptance criteria, validation scope, and measurement boundary
+for both workflows. Include failed and abandoned attempts where their sessions
+and times are known. Test fixtures verify accounting against synthetic data.
+They do not measure savings from a real Codex pilot.
