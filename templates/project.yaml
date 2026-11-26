@@ -1,0 +1,87 @@
+# AI Development Framework project configuration (schema v1).
+# Project-owned: framework updates never overwrite this file.
+# Reference: .ai-framework/docs/CONFIGURATION.md · Validate: .ai-framework/scripts/aidf config validate
+# Never store API keys, tokens or other secrets here.
+schema_version: 1
+
+project:
+  name: MyProject
+  type: application
+
+documentation:
+  provider: local                  # local | external
+  requirements: docs/requirements/
+  task_source: docs/tasks/
+  # external:                      # when provider: external
+  #   name: salt.md
+  #   mcp_server: salt             # MCP server configured in .codex/config.toml (no ids here)
+  #   protocol: docs/development/DOCUMENTATION_PROVIDER.md
+
+architecture:
+  entrypoint: docs/architecture/ARCHITECTURE.md
+  system_map: docs/architecture/SYSTEM_MAP.md
+  systems: docs/architecture/systems/
+  decisions: docs/architecture/decisions/
+
+instructions:
+  project_workflow: docs/development/PROJECT_WORKFLOW.md
+  coding_standards: docs/development/CODING_STANDARDS.md
+
+validation:
+  default_profile: default
+  # integration_profile: integration
+  profiles:
+    default:
+      steps:
+        - name: build
+          run: scripts/check-build.sh       # string: run with bash -c; list: argv
+          owner: worker                     # worker | orchestrator | reviewer | closeout
+          timeout_seconds: 900
+        - name: test
+          run: scripts/run-tests.sh
+          owner: worker
+          timeout_seconds: 1800
+      manual: []                            # manual verification required at acceptance
+
+workflow:
+  single_writer: true
+  require_plan_approval: true
+  require_independent_review: true
+  require_manual_acceptance: true
+  standalone_requires_approval: false
+  max_fix_attempts: 2
+  reuse_worker_sessions: true
+  reuse_reviewer_sessions: true
+  default_review_policy: full
+  rereview: delta
+  reviewer_runs_validation: false
+
+execution:
+  directory: .agent-work/
+  snapshot_exclude: []
+
+retention:
+  evidence_dir: .agent-work/evidence/
+  metrics_dir: .agent-work/metrics/
+  keep_logs: failed                  # none | failed | all
+
+models:
+  default_worker: worker-strong
+  default_reasoning: medium
+  default_reviewer_reasoning: medium
+  fallback: escalate                 # escalate | block | parent
+  profiles: {}
+  # Map logical agents to real models; omitted => runtime default (reported by aidf).
+  #   worker-weak:   { model: <smaller-model>, reasoning: [low, medium, high] }
+  #   worker-strong: { model: <capable-model>, reasoning: [medium, high, xhigh] }
+  #   reviewer:      { model: <capable-model>, reasoning: [medium, high] }
+
+agents:
+  extensions: {}
+  # asset-reviewer:
+  #   purpose: Independently review generated assets.
+  #   role: reviewer                 # worker | reviewer | specialist
+  #   skill: review-game-assets
+
+metrics:
+  pricing: {}                        # optional: { <model>: { input: <per 1M>, cached_input: <per 1M>, output: <per 1M> } }

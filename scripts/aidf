@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""aidf - deterministic helper of the AI Development Framework. Run `aidf --help`."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+sys.dont_write_bytecode = True
+
+if sys.version_info < (3, 11):
+    sys.exit("aidf: Python 3.11 or newer is required")
+
+from aidf_lib.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

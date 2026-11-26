@@ -1,0 +1,230 @@
+{
+  "schema_version": 1,
+  "framework_version": "1.0.0",
+  "execution_id": "INC-002",
+  "mode": "increment",
+  "status": "running",
+  "plan_revision": "1",
+  "manifest_sha256": "828053c6ba7a6a4275cd25b37a43610b99fb392ba8fc272fea8418f3ad0aa60c",
+  "base_commit": "e446ac4e07361bad1ac5db367d6179134664b45c",
+  "baseline_snapshot": "ac0b6417e3da3dcdd5808222a8cffb9d9cf87181",
+  "created_at": "2026-01-15T10:00:00Z",
+  "updated_at": "2026-01-15T10:00:00Z",
+  "revision": 10,
+  "approval": {
+    "required": true,
+    "ref": "product-owner: review thread, plan r1"
+  },
+  "acceptance": {
+    "required": true,
+    "ref": null,
+    "manual_checks": [],
+    "at": null
+  },
+  "blocker": null,
+  "next_action": "aidf next",
+  "sessions": {
+    "workstreams": {
+      "backend": {
+        "agent": "worker-strong",
+        "reasoning": "medium",
+        "status": "active",
+        "session_id": "worker-backend-1",
+        "model": "example-model",
+        "at": "2026-01-15T10:00:00Z"
+      }
+    },
+    "other": []
+  },
+  "pending_sync": [],
+  "integration": {
+    "review_required": false,
+    "reviews": [],
+    "outstanding_findings": [],
+    "evidence": []
+  },
+  "closeout": null,
+  "history": [
+    {
+      "at": "2026-01-15T10:00:00Z",
+      "event": "prepare",
+      "to": "prepared"
+    },
+    {
+      "at": "2026-01-15T10:00:00Z",
+      "event": "start",
+      "from": "prepared",
+      "to": "running"
+    },
+    {
+      "at": "2026-01-15T10:00:00Z",
+      "event": "start",
+      "task": "T01",
+      "from": "pending",
+      "to": "implementing"
+    },
+    {
+      "at": "2026-01-15T10:00:00Z",
+      "event": "session",
+      "task": "T01",
+      "role": "worker",
+      "session": "worker-backend-1",
+      "model": "example-model"
+    },
+    {
+      "at": "2026-01-15T10:00:00Z",
+      "event": "validation",
+      "task": "T01",
+      "profile": "default",
+      "result": "passed"
+    },
+    {
+      "at": "2026-01-15T10:00:00Z",
+      "event": "submit",
+      "task": "T01",
+      "from": "implementing",
+      "to": "awaiting_review",
+      "snapshot": "322ad3dd8d52b5601ac906e763d3248a0bca2433"
+    },
+    {
+      "at": "2026-01-15T10:00:00Z",
+      "event": "review-start",
+      "task": "T01",
+      "from": "awaiting_review",
+      "to": "reviewing",
+      "review": "R01"
+    },
+    {
+      "at": "2026-01-15T10:00:00Z",
+      "event": "session",
+      "task": "T01",
+      "role": "reviewer",
+      "session": "reviewer-T01"
+    },
+    {
+      "at": "2026-01-15T10:00:00Z",
+      "event": "review-fail",
+      "task": "T01",
+      "from": "reviewing",
+      "to": "changes_requested",
+      "review": "R01",
+      "cause": "implementation_defect"
+    },
+    {
+      "at": "2026-01-15T10:00:00Z",
+      "event": "fix-start",
+      "task": "T01",
+      "from": "changes_requested",
+      "to": "fixing",
+      "attempt": 1
+    }
+  ],
+  "tasks": {
+    "T01": {
+      "phase": "fixing",
+      "workstream": "backend",
+      "worker": "worker-strong",
+      "reasoning": "medium",
+      "reviewer": "reviewer",
+      "reviewer_reasoning": "medium",
+      "review_policy": "full",
+      "validation_profile": "default",
+      "worker_session": "worker-backend-1",
+      "reviewer_session": "reviewer-T01",
+      "actual_model": "example-model",
+      "actual_reasoning": "medium",
+      "spec_sha256": "9b55e720bc466944bd9bffc53adc0306cf8b322fcd003851eb15ad3fa03de238",
+      "attempts": {
+        "implementation": 1,
+        "fix": 1,
+        "reviews": 1,
+        "escalations": 0,
+        "max_fix": 2
+      },
+      "start_snapshot": "ac0b6417e3da3dcdd5808222a8cffb9d9cf87181",
+      "current_snapshot": "322ad3dd8d52b5601ac906e763d3248a0bca2433",
+      "last_reviewed_snapshot": "322ad3dd8d52b5601ac906e763d3248a0bca2433",
+      "result_ref": "execution/results/T01.md",
+      "reviews": [
+        {
+          "id": "R01",
+          "ref": "execution/reviews/T01-R01.md",
+          "type": "full",
+          "base": "ac0b6417e3da3dcdd5808222a8cffb9d9cf87181",
+          "target": "322ad3dd8d52b5601ac906e763d3248a0bca2433",
+          "verdict": "FAIL",
+          "started_at": "2026-01-15T10:00:00Z",
+          "finished_at": "2026-01-15T10:00:00Z",
+          "blocking": [
+            "R01-F01"
+          ]
+        }
+      ],
+      "outstanding_findings": [
+        "R01-F01"
+      ],
+      "resolved_findings": [],
+      "evidence": [
+        {
+          "step": "build",
+          "status": "passed",
+          "exit_code": 0,
+          "snapshot": "322ad3dd8d52b5601ac906e763d3248a0bca2433",
+          "log_ref": "execution/logs/T01-build-1.log",
+          "tests_total": null,
+          "tests_failed": null,
+          "duration_seconds": 0.0,
+          "at": "2026-01-15T10:00:00Z"
+        }
+      ],
+      "failure_cause": "implementation_defect",
+      "blocker": null,
+      "resume_phase": null,
+      "touched_files": [
+        "src/c.txt"
+      ],
+      "next_action": "worker fixes, then submit",
+      "completed_at": null
+    },
+    "T02": {
+      "phase": "pending",
+      "workstream": "backend",
+      "worker": "worker-strong",
+      "reasoning": "medium",
+      "reviewer": "reviewer",
+      "reviewer_reasoning": "medium",
+      "review_policy": "full",
+      "validation_profile": "default",
+      "worker_session": null,
+      "reviewer_session": null,
+      "actual_model": null,
+      "actual_reasoning": null,
+      "spec_sha256": "899adb1e5b30924d30b8d7295accd79b0343ad228100cda45d47b474b26b9b6a",
+      "attempts": {
+        "implementation": 0,
+        "fix": 0,
+        "reviews": 0,
+        "escalations": 0,
+        "max_fix": 2
+      },
+      "start_snapshot": null,
+      "current_snapshot": null,
+      "last_reviewed_snapshot": null,
+      "result_ref": null,
+      "reviews": [],
+      "outstanding_findings": [],
+      "resolved_findings": [],
+      "evidence": [],
+      "failure_cause": null,
+      "blocker": null,
+      "resume_phase": null,
+      "touched_files": [],
+      "next_action": "start",
+      "completed_at": null
+    }
+  },
+  "task_order": [
+    "T01",
+    "T02"
+  ]
+}

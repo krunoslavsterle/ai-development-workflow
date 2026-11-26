@@ -1,0 +1,169 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-development-framework/schemas/execution-state.schema.json",
+  "title": "AI Development Framework execution state (schema v1)",
+  "description": "Structure of execution/state.json. Written only by `aidf`; transition rules are enforced by the helper (docs/HELPER.md).",
+  "type": "object",
+  "required": ["schema_version", "framework_version", "execution_id", "mode", "status", "plan_revision",
+               "manifest_sha256", "base_commit", "baseline_snapshot", "created_at", "updated_at", "revision",
+               "approval", "acceptance", "blocker", "next_action", "sessions", "pending_sync", "integration",
+               "closeout", "history", "tasks", "task_order"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "framework_version": {"type": "string"},
+    "execution_id": {"type": "string"},
+    "mode": {"enum": ["increment", "standalone"]},
+    "status": {"enum": ["prepared", "running", "paused", "blocked", "awaiting_acceptance", "completed"]},
+    "plan_revision": {"type": "string"},
+    "manifest_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "base_commit": {"type": "string"},
+    "baseline_snapshot": {"type": "string"},
+    "created_at": {"type": "string"},
+    "updated_at": {"type": "string"},
+    "revision": {"type": "integer", "minimum": 0},
+    "approval": {
+      "type": "object",
+      "required": ["required", "ref"],
+      "properties": {"required": {"type": "boolean"}, "ref": {"type": ["string", "null"]}}
+    },
+    "acceptance": {
+      "type": "object",
+      "required": ["required", "ref", "manual_checks", "at"],
+      "properties": {
+        "required": {"type": "boolean"},
+        "ref": {"type": ["string", "null"]},
+        "manual_checks": {"type": "array", "items": {"type": "string"}},
+        "at": {"type": ["string", "null"]}
+      }
+    },
+    "blocker": {"$ref": "#/$defs/blocker_or_null"},
+    "next_action": {"type": "string"},
+    "sessions": {
+      "type": "object",
+      "required": ["workstreams", "other"],
+      "properties": {
+        "workstreams": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["session_id", "agent", "status"],
+            "properties": {
+              "session_id": {"type": "string"},
+              "agent": {"type": "string"},
+              "reasoning": {"type": ["string", "null"]},
+              "model": {"type": ["string", "null"]},
+              "status": {"enum": ["active", "closed"]}
+            }
+          }
+        },
+        "other": {"type": "array", "items": {"type": "object", "required": ["role", "session_id"]}}
+      }
+    },
+    "pending_sync": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "item", "status"],
+        "properties": {"id": {"type": "string", "pattern": "^SYNC-\\d{3,}$"}, "status": {"enum": ["pending", "done"]}}
+      }
+    },
+    "integration": {
+      "type": "object",
+      "required": ["review_required", "reviews", "outstanding_findings", "evidence"],
+      "properties": {
+        "review_required": {"type": "boolean"},
+        "reviews": {"type": "array", "items": {"$ref": "#/$defs/review"}},
+        "outstanding_findings": {"type": "array", "items": {"type": "string"}},
+        "evidence": {"type": "array", "items": {"$ref": "#/$defs/evidence"}}
+      }
+    },
+    "closeout": {"type": ["object", "null"]},
+    "history": {
+      "type": "array",
+      "items": {"type": "object", "required": ["at", "event"]}
+    },
+    "task_order": {"type": "array", "items": {"type": "string"}},
+    "tasks": {"type": "object", "additionalProperties": {"$ref": "#/$defs/task"}}
+  },
+  "$defs": {
+    "blocker_or_null": {
+      "anyOf": [
+        {"type": "null"},
+        {"type": "object", "required": ["reason", "next_action"],
+         "properties": {"cause": {"type": ["string", "null"]}, "reason": {"type": "string"}, "next_action": {"type": "string"}}}
+      ]
+    },
+    "evidence": {
+      "type": "object",
+      "required": ["step", "status", "snapshot", "at"],
+      "properties": {
+        "step": {"type": "string"},
+        "status": {"enum": ["passed", "failed", "timeout", "interrupted", "unavailable"]},
+        "exit_code": {"type": ["integer", "null"]},
+        "snapshot": {"type": "string"},
+        "log_ref": {"type": "string"},
+        "tests_total": {"type": ["integer", "null"]},
+        "tests_failed": {"type": ["integer", "null"]},
+        "duration_seconds": {"type": "number"}
+      }
+    },
+    "review": {
+      "type": "object",
+      "required": ["id", "ref", "base", "target", "verdict"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^I?R\\d{2,}$"},
+        "ref": {"type": "string"},
+        "type": {"enum": ["full", "delta"]},
+        "base": {"type": "string"},
+        "target": {"type": "string"},
+        "verdict": {"enum": [null, "PASS", "FAIL", "ABORTED"]},
+        "blocking": {"type": "array", "items": {"type": "string"}},
+        "disputed": {"type": "array", "items": {"type": "string"}},
+        "scope_expansion_reason": {"type": "string"}
+      }
+    },
+    "task": {
+      "type": "object",
+      "required": ["phase", "workstream", "worker", "reasoning", "reviewer", "review_policy", "attempts",
+                   "start_snapshot", "current_snapshot", "last_reviewed_snapshot", "reviews",
+                   "outstanding_findings", "evidence", "blocker", "next_action"],
+      "properties": {
+        "phase": {"enum": ["pending", "implementing", "awaiting_review", "reviewing", "changes_requested",
+                           "fixing", "validating", "completed", "blocked"]},
+        "workstream": {"type": "string"},
+        "worker": {"type": "string"},
+        "reasoning": {"type": "string"},
+        "reviewer": {"type": "string"},
+        "reviewer_reasoning": {"type": "string"},
+        "review_policy": {"enum": ["none", "batch", "full", "strict"]},
+        "validation_profile": {"type": ["string", "null"]},
+        "worker_session": {"type": ["string", "null"]},
+        "reviewer_session": {"type": ["string", "null"]},
+        "actual_model": {"type": ["string", "null"]},
+        "actual_reasoning": {"type": ["string", "null"]},
+        "spec_sha256": {"type": "string"},
+        "attempts": {
+          "type": "object",
+          "required": ["implementation", "fix", "reviews", "escalations", "max_fix"],
+          "additionalProperties": {"type": "integer", "minimum": 0}
+        },
+        "start_snapshot": {"type": ["string", "null"]},
+        "current_snapshot": {"type": ["string", "null"]},
+        "last_reviewed_snapshot": {"type": ["string", "null"]},
+        "result_ref": {"type": ["string", "null"]},
+        "reviews": {"type": "array", "items": {"$ref": "#/$defs/review"}},
+        "outstanding_findings": {"type": "array", "items": {"type": "string"}},
+        "resolved_findings": {"type": "array", "items": {"type": "string"}},
+        "evidence": {"type": "array", "items": {"$ref": "#/$defs/evidence"}},
+        "failure_cause": {"enum": [null, "implementation_defect", "misunderstood_requirement", "insufficient_capability",
+                                   "missing_contract", "contradictory_requirements", "unsupported_finding",
+                                   "environment_failure"]},
+        "blocker": {"$ref": "#/$defs/blocker_or_null"},
+        "resume_phase": {"type": ["string", "null"]},
+        "touched_files": {"type": "array", "items": {"type": "string"}},
+        "next_action": {"type": "string"},
+        "completed_at": {"type": ["string", "null"]}
+      }
+    }
+  }
+}

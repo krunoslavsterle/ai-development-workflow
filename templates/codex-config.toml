@@ -1,0 +1,15 @@
+# Project Codex configuration (project-owned; framework updates never overwrite it).
+# The framework agents live in .codex/agents/ and skills in .agents/skills/.
+# Requires Codex CLI 0.149.0 or newer; the project must be trusted for project agents to load.
+
+[agents]
+# Concurrent subagent threads. The framework runs one writer per working tree, so a
+# worker plus a reviewer at a time is enough.
+max_threads = 4
+# Main session (planner/orchestrator) -> workers/reviewers. Raise to 2 only if you spawn
+# the orchestrator itself as a subagent (multi-agent v1).
+max_depth = 1
+# Optional runtime-wide defaults for spawned agents; per-agent mapping belongs in
+# .ai-framework/project.yaml (models.profiles), which the orchestrator passes at spawn time.
+# default_subagent_model = "<model>"
+# default_subagent_reasoning_effort = "medium"

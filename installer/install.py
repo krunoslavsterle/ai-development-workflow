@@ -1,0 +1,434 @@
+#!/usr/bin/env python3
+"""Install or update framework-managed files in a consumer project.
+
+Invoked by install.sh / update.sh with the content of an exported Git
+revision (never the framework working tree). The procedure is:
+
+1. recover an interrupted transaction (automatic rollback),
+2. preflight: path safety, managed-file manifest, local modifications,
+   project-owned conflicts, unfinished execution packages,
+3. print the plan (and stop for --dry-run or conflicts),
+4. apply through a journaled transaction with backups; any failure rolls
+   every change back, and the managed-files manifest is written last.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+MANIFEST_REL = ".ai-framework/managed-files.json"
+MANIFEST_SCHEMA_VERSION = 1
+TXN_REL = ".ai-framework/.txn"
+# source prefix -> destination prefix
+DISTRIBUTION = (
+    ("agents/", ".codex/agents/"),
+    ("skills/", ".agents/skills/"),
+    ("templates/", ".ai-framework/templates/"),
+    ("schemas/", ".ai-framework/schemas/"),
+    ("scripts/", ".ai-framework/scripts/"),
+    ("docs/", ".ai-framework/docs/"),
+    ("VERSION", ".ai-framework/VERSION"),
+)
+MANAGED_PREFIXES = (".codex/agents/", ".agents/skills/", ".ai-framework/")
+PROJECT_OWNED = {".codex/config.toml", ".ai-framework/project.yaml", "AGENTS.md", MANIFEST_REL}
+BOOTSTRAP = (
+    ("templates/project.yaml", ".ai-framework/project.yaml"),
+    ("templates/AGENTS.md", "AGENTS.md"),
+    ("templates/codex-config.toml", ".codex/config.toml"),
+)
+SKIP_PARTS = {"__pycache__", ".gitkeep", ".DS_Store"}
+
+
+class InstallError(Exception):
+    pass
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def file_hash(path: Path) -> str:
+    return sha256(path.read_bytes())
+
+
+def safe_rel(rel: str) -> bool:
+    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel or "\x00" in rel:
+        return False
+    parts = rel.split("/")
+    return all(part not in ("", ".", "..") for part in parts)
+
+
+def check_dest(target: Path, rel: str) -> Path:
+    """Refuse traversal and any symbolic link on the destination path."""
+    if not safe_rel(rel):
+        raise InstallError(f"unsafe path: {rel!r}")
+    current = target
+    for part in rel.split("/"):
+        current = current / part
+        if current.is_symlink():
+            raise InstallError(f"symbolic link in destination path: {rel}")
+    try:
+        current.resolve().relative_to(target.resolve())
+    except ValueError as exc:
+        raise InstallError(f"path escapes the project: {rel}") from exc
+    return current
+
+
+# --------------------------------------------------------------------------- source
+
+def collect_source(source: Path) -> dict[str, dict]:
+    files: dict[str, dict] = {}
+    for src_prefix, dest_prefix in DISTRIBUTION:
+        src = source / src_prefix.rstrip("/")
+        if src.is_file():
+            files[dest_prefix] = {"src": src, "mode": "644"}
+            continue
+        if not src.is_dir():
+            raise InstallError(f"distribution source missing in revision: {src_prefix}")
+        for path in sorted(src.rglob("*")):
+            if path.is_symlink():
+                raise InstallError(f"symbolic link in distribution source: {path.relative_to(source)}")
+            if not path.is_file() or SKIP_PARTS.intersection(path.parts) or path.suffix == ".pyc":
+                continue
+            rel = dest_prefix + path.relative_to(src).as_posix()
+            files[rel] = {"src": path, "mode": "755" if os.access(path, os.X_OK) else "644"}
+    for rel in files:
+        if rel in PROJECT_OWNED or not rel.startswith(MANAGED_PREFIXES) or not safe_rel(rel):
+            raise InstallError(f"distribution would manage a forbidden path: {rel}")
+    for info in files.values():
+        info["sha256"] = file_hash(info["src"])
+    return files
+
+
+# --------------------------------------------------------------------------- manifest
+
+def load_manifest(target: Path) -> dict | None:
+    path = target / MANIFEST_REL
+    if path.is_symlink():
+        raise InstallError("managed-files manifest must not be a symbolic link")
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise InstallError(f"unreadable managed-files manifest: {exc}") from exc
+    if not isinstance(data, dict) or data.get("manifest_schema_version") != MANIFEST_SCHEMA_VERSION:
+        raise InstallError("unsupported managed-files manifest schema version")
+    files = data.get("files")
+    if not isinstance(files, dict):
+        raise InstallError("managed-files manifest has no file list")
+    for rel, info in files.items():
+        if not safe_rel(rel) or not rel.startswith(MANAGED_PREFIXES) or rel in PROJECT_OWNED:
+            raise InstallError(f"managed-files manifest lists an unsafe or project-owned path: {rel!r}")
+        if not isinstance(info, dict) or not re.fullmatch(r"[0-9a-f]{64}", str(info.get("sha256", ""))):
+            raise InstallError(f"managed-files manifest has an invalid hash for {rel}")
+    return data
+
+
+# --------------------------------------------------------------------------- unfinished packages
+
+def unfinished_packages(target: Path) -> list[str]:
+    exec_dir = ".agent-work"
+    config = target / ".ai-framework" / "project.yaml"
+    if config.is_file():
+        try:
+            import yaml  # optional; default directory is used without PyYAML
+            data = yaml.safe_load(config.read_text(encoding="utf-8")) or {}
+            exec_dir = str((data.get("execution") or {}).get("directory") or exec_dir).rstrip("/")
+        except Exception:  # noqa: BLE001 - configuration problems are reported by aidf, not here
+            pass
+    found = []
+    for sub in ("increments", "standalone"):
+        base = target / exec_dir / sub
+        if not base.is_dir():
+            continue
+        for state in sorted(base.glob("*/execution/state.json")):
+            try:
+                status = json.loads(state.read_text(encoding="utf-8")).get("status")
+            except (OSError, json.JSONDecodeError):
+                status = "unreadable"
+            if status != "completed":
+                found.append(f"{state.parent.parent.name} ({status})")
+    return found
+
+
+# --------------------------------------------------------------------------- planning
+
+def plan(target: Path, files: dict, old: dict | None) -> tuple[list[dict], list[str]]:
+    ops: list[dict] = []
+    conflicts: list[str] = []
+    old_files = (old or {}).get("files", {})
+    for rel, info in sorted(files.items()):
+        try:
+            dest = check_dest(target, rel)
+        except InstallError as exc:
+            conflicts.append(str(exc))
+            continue
+        recorded = old_files.get(rel)
+        if not dest.exists():
+            ops.append({"action": "restore" if recorded else "add", "path": rel})
+            continue
+        if not dest.is_file():
+            conflicts.append(f"{rel}: exists and is not a regular file")
+            continue
+        current = file_hash(dest)
+        if current == info["sha256"]:
+            mode_ok = (os.stat(dest).st_mode & 0o777) == int(info["mode"], 8)
+            ops.append({"action": "unchanged" if mode_ok else "chmod", "path": rel})
+        elif recorded and current == recorded["sha256"]:
+            ops.append({"action": "update", "path": rel})
+        elif recorded:
+            conflicts.append(f"{rel}: managed file was modified locally")
+        else:
+            conflicts.append(f"{rel}: exists but is not framework-managed (project-owned file conflict)")
+    for rel, recorded in sorted(old_files.items()):
+        if rel in files:
+            continue
+        try:
+            dest = check_dest(target, rel)
+        except InstallError as exc:
+            conflicts.append(str(exc))
+            continue
+        if not dest.exists():
+            ops.append({"action": "forget", "path": rel})
+        elif not dest.is_file():
+            conflicts.append(f"{rel}: obsolete managed path is not a regular file")
+        elif file_hash(dest) == recorded["sha256"]:
+            ops.append({"action": "remove", "path": rel})
+        else:
+            conflicts.append(f"{rel}: obsolete managed file was modified locally (not removed)")
+    return ops, conflicts
+
+
+# --------------------------------------------------------------------------- transaction
+
+class Transaction:
+    def __init__(self, target: Path) -> None:
+        self.target = target
+        self.dir = target / TXN_REL
+        self.journal: list[dict] = []
+        self.created_dirs: list[str] = []
+        self.fail_after = int(os.environ.get("AIDF_INSTALL_FAIL_AFTER", "0") or 0)  # test hook
+
+    def begin(self) -> None:
+        check_dest(self.target, TXN_REL)
+        self._mkdirs(self.dir.parent)
+        (self.dir / "backup").mkdir(parents=True)
+        self._save()
+
+    def _save(self) -> None:
+        tmp = self.dir / "journal.json.tmp"
+        tmp.write_text(json.dumps({"ops": self.journal, "created_dirs": self.created_dirs}), encoding="utf-8")
+        os.replace(tmp, self.dir / "journal.json")
+
+    def _mkdirs(self, path: Path) -> None:
+        missing = []
+        current = path
+        while not current.exists():
+            missing.append(current)
+            current = current.parent
+        for item in reversed(missing):
+            item.mkdir()
+            self.created_dirs.append(item.relative_to(self.target).as_posix())
+
+    def _backup(self, rel: str) -> str | None:
+        dest = self.target / rel
+        if not dest.exists():
+            return None
+        backup = self.dir / "backup" / f"{len(self.journal):05d}"
+        shutil.copy2(dest, backup)
+        return backup.name
+
+    def apply(self, rel: str, content: bytes | None, mode: str | None) -> None:
+        if self.fail_after and len(self.journal) >= self.fail_after:
+            raise InstallError("simulated failure (AIDF_INSTALL_FAIL_AFTER)")
+        dest = check_dest(self.target, rel)
+        entry = {"path": rel, "backup": self._backup(rel), "existed": dest.exists()}
+        self.journal.append(entry)
+        self._mkdirs(dest.parent)
+        self._save()
+        if content is None:
+            dest.unlink()
+            return
+        fd, tmp = tempfile.mkstemp(prefix=".aidf-", dir=dest.parent)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+        os.chmod(tmp, int(mode or "644", 8))
+        os.replace(tmp, dest)
+
+    def commit(self) -> None:
+        shutil.rmtree(self.dir)
+
+    def rollback(self) -> None:
+        rollback_dir(self.target, self.dir)
+
+
+def rollback_dir(target: Path, txn: Path) -> int:
+    journal_file = txn / "journal.json"
+    data = {"ops": [], "created_dirs": []}
+    if journal_file.is_file():
+        data = json.loads(journal_file.read_text(encoding="utf-8"))
+    restored = 0
+    for entry in reversed(data["ops"]):
+        dest = target / entry["path"]
+        if dest.is_symlink():
+            raise InstallError(f"refusing rollback through symbolic link: {entry['path']}")
+        if entry.get("backup"):
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(txn / "backup" / entry["backup"], dest)
+        elif not entry.get("existed") and dest.exists():
+            dest.unlink()
+        restored += 1
+    shutil.rmtree(txn)
+    for rel in reversed(data.get("created_dirs", [])):
+        path = target / rel
+        if path.is_dir() and not path.is_symlink() and not any(path.iterdir()):
+            path.rmdir()
+    return restored
+
+
+# --------------------------------------------------------------------------- main
+
+def render_bootstrap(source: Path, src_rel: str, target: Path) -> bytes:
+    text = (source / src_rel).read_text(encoding="utf-8")
+    if src_rel.endswith("project.yaml"):
+        name = re.sub(r"[^A-Za-z0-9._-]+", "-", target.name).strip("-") or "MyProject"
+        text = text.replace("name: MyProject", f"name: {name}", 1)
+    return text.encode("utf-8")
+
+
+def run(args: argparse.Namespace) -> int:
+    source = Path(args.source).resolve()
+    target = Path(args.target).resolve()
+    if not target.is_dir():
+        raise InstallError(f"target project directory does not exist: {target}")
+    if (target / ".ai-framework").is_symlink() or (target / ".codex").is_symlink() or (target / ".agents").is_symlink():
+        raise InstallError("framework directories in the target must not be symbolic links")
+    version = (source / "VERSION").read_text(encoding="utf-8").strip()
+    if not re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?", version):
+        raise InstallError(f"invalid VERSION in revision: {version!r}")
+
+    txn = target / TXN_REL
+    if txn.exists():
+        if args.dry_run:
+            raise InstallError("an interrupted installation transaction exists; run without --dry-run to roll it back")
+        count = rollback_dir(target, txn)
+        print(f"recovered: rolled back an interrupted transaction ({count} operations)")
+
+    old = load_manifest(target)
+    if args.mode == "install" and old and old.get("source_revision") != args.revision:
+        raise InstallError(f"framework {old.get('framework_version')} ({str(old.get('source_revision'))[:12]}) is "
+                           "already installed; use update.sh to change versions")
+    if args.mode == "update" and not old:
+        raise InstallError("framework is not installed in the target (no managed-files manifest); use install.sh")
+    if old and old.get("source_revision") != args.revision:
+        unfinished = unfinished_packages(target)
+        if unfinished:
+            raise InstallError("unfinished execution packages exist; finish, close out or abandon them before "
+                               "changing the framework version: " + ", ".join(unfinished))
+
+    files = collect_source(source)
+    ops, conflicts = plan(target, files, old)
+    bootstrap = []
+    if args.mode == "install" and not old and not args.no_bootstrap:
+        for src_rel, dest_rel in BOOTSTRAP:
+            dest = check_dest(target, dest_rel)
+            if not dest.exists() and (source / src_rel).is_file():
+                bootstrap.append(dest_rel)
+    ignore_rel = ".agent-work/.gitignore"
+    if not (target / ".agent-work").exists():
+        bootstrap.append(ignore_rel)
+
+    changes = [op for op in ops if op["action"] != "unchanged"]
+    old_version = old.get("framework_version") if old else None
+    print(f"framework: {old_version or 'not installed'} -> {version} ({args.revision[:12]}, ref {args.ref})")
+    for op in changes:
+        print(f"  {op['action']:<9} {op['path']}")
+    for rel in bootstrap:
+        print(f"  {'bootstrap':<9} {rel} (project-owned, created once)")
+    unchanged = len(ops) - len(changes)
+    print(f"summary: {len(changes)} managed change(s), {unchanged} unchanged, {len(bootstrap)} bootstrap file(s), "
+          f"{len(conflicts)} conflict(s)")
+    if conflicts:
+        print("conflicts (nothing was changed):")
+        for item in conflicts:
+            print(f"  - {item}")
+        print("resolve: restore modified managed files (e.g. `git restore <path>`), move customizations into "
+              "project-owned extensions, or rename project files that collide with framework paths")
+        return 1
+    if args.dry_run:
+        print("dry-run: no files were changed")
+        return 0
+    manifest = {
+        "manifest_schema_version": MANIFEST_SCHEMA_VERSION,
+        "framework_version": version,
+        "source_revision": args.revision,
+        "source_ref": args.ref,
+        "files": {rel: {"sha256": info["sha256"], "mode": info["mode"]} for rel, info in sorted(files.items())},
+    }
+    if not changes and not bootstrap and old == manifest:
+        print("up to date: nothing to do")
+        return 0
+
+    transaction = Transaction(target)
+    transaction.begin()
+    try:
+        for op in ops:
+            info = files.get(op["path"])
+            if op["action"] in ("add", "restore", "update", "chmod"):
+                transaction.apply(op["path"], info["src"].read_bytes(), info["mode"])
+            elif op["action"] == "remove":
+                transaction.apply(op["path"], None, None)
+        for rel in bootstrap:
+            if rel == ignore_rel:
+                content = b"# Local AI execution workspace: never committed.\n*\n"
+            else:
+                src_rel = next(s for s, d in BOOTSTRAP if d == rel)
+                content = render_bootstrap(source, src_rel, target)
+            transaction.apply(rel, content, "644")
+        transaction.apply(MANIFEST_REL, (json.dumps(manifest, indent=2) + "\n").encode("utf-8"), "644")
+        for op in ops:
+            if op["action"] == "remove":
+                parent = (target / op["path"]).parent
+                while parent != target and parent.is_dir() and not any(parent.iterdir()) \
+                        and (parent.relative_to(target).as_posix() + "/").startswith(MANAGED_PREFIXES):
+                    parent.rmdir()
+                    parent = parent.parent
+    except BaseException as exc:
+        transaction.rollback()
+        print(f"error: {exc}; all changes were rolled back", file=sys.stderr)
+        return 1
+    transaction.commit()
+    print(f"done: framework {version} installed into {target}")
+    if bootstrap and args.mode == "install":
+        print("next: edit .ai-framework/project.yaml, then run .ai-framework/scripts/aidf doctor")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--source", required=True, help="exported framework revision")
+    parser.add_argument("--target", required=True)
+    parser.add_argument("--mode", choices=["install", "update"], required=True)
+    parser.add_argument("--revision", required=True, help="source Git commit SHA")
+    parser.add_argument("--ref", required=True, help="requested Git reference")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--no-bootstrap", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        return run(args)
+    except InstallError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

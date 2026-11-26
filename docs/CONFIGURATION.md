@@ -1,0 +1,103 @@
+# Project configuration reference
+
+`.ai-framework/project.yaml` is the framework configuration of a project (not Codex
+configuration). It is project-owned: installation creates it once from
+`templates/project.yaml`; updates never touch it. Validate with `aidf config validate`
+(errors are fatal; warnings list unknown keys and missing referenced files). Machine
+schema for editors: `.ai-framework/schemas/project.schema.json` (the authoritative
+validator is `aidf`).
+
+Secrets are rejected: keys containing `api_key`, `token`, `secret`, `password` or
+`credential` are errors. Paths are relative to the project root; absolute paths and `..`
+are rejected.
+
+| Key | Default | Description |
+|---|---|---|
+| `schema_version` | required | `1` |
+| `project.name` | required | display name |
+| `project.type` | - | free text (application, game, library, ...) |
+| `documentation.provider` | `local` | `local` or `external` |
+| `documentation.requirements`, `.task_source` | - | local requirement/task locations |
+| `documentation.external.name` | required if external | provider name, e.g. `salt.md` |
+| `documentation.external.mcp_server` | - | MCP server name configured in `.codex/config.toml` |
+| `documentation.external.protocol` | - | project document with id/status mapping rules |
+| `architecture.entrypoint`, `.system_map`, `.systems`, `.decisions` | - | durable architecture locations |
+| `instructions.project_workflow`, `.coding_standards` (+ any key) | - | project instruction documents |
+| `validation.default_profile` | required when profiles exist | profile for tasks without an explicit one |
+| `validation.integration_profile` | - | package-level profile (otherwise `closeout`-owned steps of the default profile) |
+| `validation.profiles.<name>` | - | see below |
+| `workflow.single_writer` | `true` | one writing package per working tree |
+| `workflow.require_plan_approval` | `true` | increments need `source.approval_ref` |
+| `workflow.standalone_requires_approval` | `false` | standalone tasks need `approval_ref` |
+| `workflow.require_independent_review` | `true` | forbids review policy `none` |
+| `workflow.require_manual_acceptance` | `true` | closeout needs `aidf package accept` |
+| `workflow.max_fix_attempts` | `2` | per-task fix budget (0-10) |
+| `workflow.reuse_worker_sessions` / `reuse_reviewer_sessions` | `true` | session reuse |
+| `workflow.default_review_policy` | `full` | `none`, `batch`, `full`, `strict` |
+| `workflow.rereview` | `delta` | `delta` or `full` re-reviews |
+| `workflow.reviewer_runs_validation` | `false` | reviewer-owned steps become task gates and appear in review briefs |
+| `execution.directory` | `.agent-work/` | execution workspace (Git-ignored) |
+| `execution.snapshot_exclude` | `[]` | pathspecs excluded from snapshots (e.g. generated files that are not ignored) |
+| `retention.evidence_dir` | `.agent-work/evidence/` | evidence summaries kept after cleanup (choose a committed path to keep them in Git) |
+| `retention.metrics_dir` | `.agent-work/metrics/` | compact metrics per package |
+| `retention.keep_logs` | `failed` | `none`, `failed` or `all` logs copied at closeout |
+| `models.default_worker` | `worker-strong` | worker when none is assigned |
+| `models.default_reasoning` | `medium` | worker reasoning default |
+| `models.default_reviewer_reasoning` | `medium` | reviewer reasoning default (`strict` -> `high`) |
+| `models.profiles.<agent>` | `{}` | `{model, reasoning: [levels]}` - see `MODEL_SELECTION.md` |
+| `models.fallback` | `escalate` | unsupported reasoning: `escalate`, `block`, `parent` |
+| `agents.extensions.<name>` | `{}` | project agents - see `EXTENSIONS.md` |
+| `metrics.codex_home` | `$CODEX_HOME` or `~/.codex` | where Codex session logs are read |
+| `metrics.pricing.<model>` | - | `{input, cached_input, output}` price per 1M tokens for cost estimates |
+| `metrics.currency` | `USD` | label for cost estimates |
+
+Reasoning levels: `minimal`, `low`, `medium`, `high`, `xhigh`.
+
+## Validation profiles
+
+```yaml
+validation:
+  default_profile: default
+  integration_profile: integration
+  profiles:
+    default:
+      instructions: docs/development/VALIDATION.md   # optional project document
+      steps:
+        - name: build                 # lowercase identifier, unique in the profile
+          run: scripts/check-build.sh # string -> `bash -c`; list -> argv without shell
+          owner: worker               # worker | orchestrator | reviewer | closeout
+          timeout_seconds: 900        # default 1800
+          required: true              # default true; false = informational
+          report: { format: junit, path: "TestResults/**/*.xml" }   # optional
+      manual:                         # manual checks confirmed at acceptance
+        - Visual check of the main menu
+    integration:
+      steps:
+        - { name: integration-tests, run: scripts/integration-tests.sh, owner: orchestrator }
+```
+
+Shorthand: `default: { build: <cmd>, test: <cmd> }` creates worker-owned steps in order.
+
+Ownership defines who runs a step and when it gates:
+
+| Owner | Runs | Gate |
+|---|---|---|
+| `worker` | worker, during implementation and fixes | task completion |
+| `orchestrator` | orchestrator, after a passing review | task completion |
+| `reviewer` | reviewer, only if `workflow.reviewer_runs_validation` | task completion when enabled |
+| `closeout` | orchestrator, once per package | package gates (when no integration profile is set) |
+
+Steps run in the listed order. Validation protocol: `VALIDATION.md`.
+
+## Minimal example
+
+```yaml
+schema_version: 1
+project: { name: Example }
+validation:
+  default_profile: default
+  profiles:
+    default: { build: scripts/check-build.sh, test: scripts/run-tests.sh }
+```
+
+Everything else takes the defaults above.

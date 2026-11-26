@@ -1,0 +1,46 @@
+# Illustrative small increment (single context.md).
+schema_version: 1
+framework_version: "1.0.0"
+mode: increment
+execution_id: "INC-007"
+title: "Invoice PDF export"
+
+source:
+  provider: local
+  increment_id: "INC-007"
+  plan_revision: "1"
+  approval_ref: "tech lead approval in PR #-- planning thread"
+  requirement_refs: ["docs/requirements/invoices.md#export@2026-01-10"]
+
+repository:
+  base_commit: "89abcdef0123456789abcdef0123456789abcdef"
+
+defaults:
+  review_policy: full
+  validation_profile: default
+
+workstreams:
+  export:
+    worker: worker-strong
+    reasoning: medium
+
+integration:
+  validation_profile: integration
+
+tasks:
+  - id: T01
+    title: PDF rendering service
+    specification: tasks/T01.md
+    workstream: export
+    depends_on: []
+    required_context: [context.md]
+    optional_context: []
+  - id: T02
+    title: Export endpoint
+    specification: tasks/T02.md
+    workstream: export
+    depends_on: [T01]
+    required_context: [context.md]
+    optional_context: []
+    reasoning: low
+    worker: worker-weak

@@ -1,0 +1,72 @@
+# Illustrative increment package (normally .agent-work/increments/INC-014/, Git-ignored).
+schema_version: 1
+framework_version: "1.0.0"
+mode: increment
+execution_id: "INC-014"
+title: "Tower upgrade system"
+
+source:
+  provider: external
+  increment_id: "INC-014"
+  plan_revision: "2"
+  approval_ref: "salt.md plan review comment by product owner (plan r2)"
+  requirement_refs: ["REQ-31@r4", "REQ-32@r1"]
+
+repository:
+  base_commit: "0123456789abcdef0123456789abcdef01234567"
+
+defaults:
+  max_fix_attempts: 2
+  reuse_worker: true
+  reuse_reviewer: true
+  rereview: delta
+  reviewer: reviewer
+  review_policy: full
+  validation_profile: unity
+
+workstreams:
+  gameplay:
+    worker: worker-strong
+    reasoning: medium
+  persistence:
+    worker: worker-strong
+    reasoning: high
+  assets:
+    worker: asset-generator
+    reasoning: medium
+
+integration:
+  review:
+    reviewer: reviewer
+    reasoning: high
+    focus: [context/shared.md]
+
+tasks:
+  - id: T01
+    title: Upgrade model and rules
+    specification: tasks/T01.md
+    workstream: gameplay
+    depends_on: []
+    required_context: [context/shared.md, context/gameplay.md]
+    optional_context: []
+    source_ref: "TASK-201@r2"
+    scope: ["Assets/Scripts/Upgrades/**", "Assets/Tests/EditMode/Upgrades/**"]
+
+  - id: T02
+    title: Persist upgrade state in save games
+    specification: tasks/T02.md
+    workstream: persistence
+    depends_on: [T01]
+    required_context: [context/shared.md, context/persistence.md]
+    optional_context: [context/gameplay.md]
+    review_policy: strict
+    source_ref: "TASK-202@r1"
+
+  - id: T03
+    title: Upgrade icons
+    specification: tasks/T03.md
+    workstream: assets
+    depends_on: []
+    required_context: [context/shared.md]
+    optional_context: []
+    source_ref: "TASK-203@r1"

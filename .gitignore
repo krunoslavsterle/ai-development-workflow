@@ -1,0 +1,6 @@
+# Python
+__pycache__/
+*.pyc
+
+# Local execution workspace (when the framework is used on itself)
+.agent-work/

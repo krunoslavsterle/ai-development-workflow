@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-development-framework/schemas/managed-files.schema.json",
+  "title": "Managed-files manifest (.ai-framework/managed-files.json, schema v1)",
+  "type": "object",
+  "required": ["manifest_schema_version", "framework_version", "source_revision", "source_ref", "files"],
+  "properties": {
+    "manifest_schema_version": {"const": 1},
+    "framework_version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+"},
+    "source_revision": {"type": "string", "pattern": "^[0-9a-f]{40,64}$"},
+    "source_ref": {"type": "string"},
+    "files": {
+      "type": "object",
+      "propertyNames": {"pattern": "^(\\.codex/agents/|\\.agents/skills/|\\.ai-framework/)"},
+      "additionalProperties": {
+        "type": "object",
+        "required": ["sha256", "mode"],
+        "properties": {"sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "mode": {"enum": ["644", "755"]}},
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

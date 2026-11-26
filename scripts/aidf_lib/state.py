@@ -1,0 +1,320 @@
+"""Execution state: schema, persistence and the task/package state machines.
+
+The state file is the single runtime record of a package. Every change goes
+through `mutate()`, which holds an exclusive lock, validates the result and
+writes it atomically. Transitions enforce the mandatory gates (review,
+validation evidence, retry budget, acceptance) so a task or package cannot be
+marked complete without them.
+"""
+
+from __future__ import annotations
+
+import contextlib
+from pathlib import Path
+from typing import Any, Iterator
+
+from . import framework_version
+from .common import AidfError, atomic_write_json, file_lock, load_json_file, now_iso
+
+STATE_SCHEMA_VERSION = 1
+
+PACKAGE_STATUSES = ("prepared", "running", "paused", "blocked", "awaiting_acceptance", "completed")
+TASK_PHASES = ("pending", "implementing", "awaiting_review", "reviewing", "changes_requested",
+               "fixing", "validating", "completed", "blocked")
+ACTIVE_PACKAGE = ("running",)
+UNFINISHED = ("prepared", "running", "paused", "blocked", "awaiting_acceptance")
+
+FAILURE_CAUSES = {
+    # cause: (resulting phase, route)
+    "implementation_defect": ("changes_requested", "return to the same worker"),
+    "misunderstood_requirement": ("changes_requested", "clarify the exact requirement, then return to the worker"),
+    "insufficient_capability": ("changes_requested", "escalate to a stronger worker"),
+    "missing_contract": ("blocked", "return to the planner"),
+    "contradictory_requirements": ("blocked", "escalate to the planner or the user"),
+    "unsupported_finding": ("changes_requested", "dispute the finding; the reviewer must justify it"),
+    "environment_failure": ("blocked", "orchestrator or user resolves the environment"),
+}
+
+TASK_EVENTS: dict[str, tuple[tuple[str, ...], bool]] = {
+    # event: (allowed source phases, requires running package)
+    "start": (("pending",), True),
+    "submit": (("implementing", "fixing"), True),
+    "resubmit": (("awaiting_review", "reviewing", "validating"), True),
+    "review-start": (("awaiting_review",), True),
+    "review-pass": (("reviewing",), True),
+    "review-fail": (("reviewing",), True),
+    "fix-start": (("changes_requested",), True),
+    "dispute": (("changes_requested",), True),
+    "fail": (("validating",), True),
+    "complete": (("validating",), True),
+    "block": (("pending", "implementing", "awaiting_review", "reviewing", "changes_requested",
+               "fixing", "validating"), False),
+    "unblock": (("blocked",), False),
+    "escalate": (("implementing", "changes_requested", "fixing", "blocked"), False),
+    "extend-budget": (("changes_requested", "blocked"), False),
+    "reopen": (("completed",), False),
+}
+
+
+def state_path(pkg: Path) -> Path:
+    return pkg / "execution" / "state.json"
+
+
+def new_task_state(rt: dict, spec_sha: str) -> dict:
+    return {
+        "phase": "pending",
+        "workstream": rt["workstream"],
+        "worker": rt["worker"],
+        "reasoning": rt["reasoning"],
+        "reviewer": rt["reviewer"],
+        "reviewer_reasoning": rt["reviewer_reasoning"],
+        "review_policy": rt["review_policy"],
+        "validation_profile": rt["validation_profile"],
+        "worker_session": None,
+        "reviewer_session": None,
+        "actual_model": None,
+        "actual_reasoning": None,
+        "spec_sha256": spec_sha,
+        "attempts": {"implementation": 0, "fix": 0, "reviews": 0, "escalations": 0,
+                     "max_fix": rt["max_fix_attempts"]},
+        "start_snapshot": None,
+        "current_snapshot": None,
+        "last_reviewed_snapshot": None,
+        "result_ref": None,
+        "reviews": [],
+        "outstanding_findings": [],
+        "resolved_findings": [],
+        "evidence": [],
+        "failure_cause": None,
+        "blocker": None,
+        "resume_phase": None,
+        "touched_files": [],
+        "next_action": "start",
+        "completed_at": None,
+    }
+
+
+def new_state(*, execution_id: str, mode: str, manifest: dict, cfg: dict, spec_hashes: dict,
+              manifest_sha: str, baseline_snapshot: str) -> dict:
+    source = manifest.get("source") or {}
+    approval_required = cfg["workflow"]["require_plan_approval"] if mode == "increment" \
+        else cfg["workflow"]["standalone_requires_approval"]
+    integration = manifest.get("integration") or {}
+    return {
+        "schema_version": STATE_SCHEMA_VERSION,
+        "framework_version": framework_version(),
+        "execution_id": execution_id,
+        "mode": mode,
+        "status": "prepared",
+        "plan_revision": str(source.get("plan_revision")),
+        "manifest_sha256": manifest_sha,
+        "base_commit": (manifest.get("repository") or {}).get("base_commit"),
+        "baseline_snapshot": baseline_snapshot,
+        "created_at": now_iso(),
+        "updated_at": now_iso(),
+        "revision": 0,
+        "approval": {"required": approval_required, "ref": source.get("approval_ref")},
+        "acceptance": {"required": cfg["workflow"]["require_manual_acceptance"],
+                       "ref": None, "manual_checks": [], "at": None},
+        "blocker": None,
+        "next_action": "start package",
+        "sessions": {"workstreams": {}, "other": []},
+        "pending_sync": [],
+        "integration": {
+            "review_required": bool(integration.get("review")),
+            "reviews": [],
+            "outstanding_findings": [],
+            "evidence": [],
+        },
+        "closeout": None,
+        "history": [{"at": now_iso(), "event": "prepare", "to": "prepared"}],
+        "tasks": {task_id: new_task_state(rt, spec_hashes[task_id])
+                  for task_id, rt in manifest["_resolved"].items()},
+        "task_order": list(manifest["_order"]),
+    }
+
+
+# --------------------------------------------------------------------------- validation
+
+def validate_state(state: Any) -> list[str]:
+    errors: list[str] = []
+    if not isinstance(state, dict):
+        return ["state must be a JSON object"]
+    if state.get("schema_version") != STATE_SCHEMA_VERSION:
+        errors.append(f"schema_version: unsupported value {state.get('schema_version')!r}")
+    for key in ("framework_version", "execution_id", "mode", "status", "plan_revision", "tasks",
+                "task_order", "history", "approval", "acceptance", "sessions", "pending_sync", "integration"):
+        if key not in state:
+            errors.append(f"{key}: required")
+    if errors:
+        return errors
+    if state["mode"] not in ("increment", "standalone"):
+        errors.append("mode: invalid")
+    if state["status"] not in PACKAGE_STATUSES:
+        errors.append(f"status: invalid value {state['status']!r}")
+    if state["status"] == "blocked" and not state.get("blocker"):
+        errors.append("blocker: required while package is blocked")
+    if not isinstance(state["tasks"], dict):
+        return errors + ["tasks: must be an object"]
+    if sorted(state["task_order"]) != sorted(state["tasks"]):
+        errors.append("task_order: does not match tasks")
+    for task_id, task in state["tasks"].items():
+        where = f"tasks.{task_id}"
+        if not isinstance(task, dict):
+            errors.append(f"{where}: must be an object")
+            continue
+        phase = task.get("phase")
+        if phase not in TASK_PHASES:
+            errors.append(f"{where}.phase: invalid value {phase!r}")
+        attempts = task.get("attempts") or {}
+        for key in ("implementation", "fix", "reviews", "escalations", "max_fix"):
+            if not isinstance(attempts.get(key), int) or attempts.get(key) < 0:
+                errors.append(f"{where}.attempts.{key}: must be a non-negative integer")
+        if isinstance(attempts.get("fix"), int) and isinstance(attempts.get("max_fix"), int) \
+                and attempts["fix"] > attempts["max_fix"]:
+            errors.append(f"{where}.attempts.fix: exceeds max_fix")
+        if phase == "blocked" and not task.get("blocker"):
+            errors.append(f"{where}.blocker: required while blocked")
+        if phase == "completed" and not task.get("completed_at"):
+            errors.append(f"{where}.completed_at: required when completed")
+        if phase in ("awaiting_review", "reviewing", "validating", "completed") and not task.get("current_snapshot"):
+            errors.append(f"{where}.current_snapshot: required in phase {phase}")
+    if state["status"] == "completed":
+        if any(t.get("phase") != "completed" for t in state["tasks"].values()):
+            errors.append("status: completed package with unfinished tasks")
+        if not state.get("closeout"):
+            errors.append("closeout: required for completed package")
+    return errors
+
+
+def load_state(pkg: Path) -> dict:
+    path = state_path(pkg)
+    if not path.is_file():
+        raise AidfError("execution state not found; run `aidf prepare` first", path=str(path))
+    state = load_json_file(path)
+    errors = validate_state(state)
+    if errors:
+        raise AidfError("invalid execution state", errors=errors)
+    return state
+
+
+def save_state(pkg: Path, state: dict) -> None:
+    state["updated_at"] = now_iso()
+    state["revision"] = int(state.get("revision", 0)) + 1
+    errors = validate_state(state)
+    if errors:
+        raise AidfError("refusing to save invalid execution state", errors=errors)
+    atomic_write_json(state_path(pkg), state)
+
+
+@contextlib.contextmanager
+def mutate(pkg: Path) -> Iterator[dict]:
+    """Lock, load, yield for modification, validate and atomically save."""
+    with file_lock(pkg / "execution" / ".state.lock"):
+        state = load_state(pkg)
+        yield state
+        save_state(pkg, state)
+
+
+def record(state: dict, event: str, task: str | None = None, frm: str | None = None,
+           to: str | None = None, **extra: Any) -> None:
+    entry: dict[str, Any] = {"at": now_iso(), "event": event}
+    if task:
+        entry["task"] = task
+    if frm:
+        entry["from"] = frm
+    if to:
+        entry["to"] = to
+    entry.update({k: v for k, v in extra.items() if v not in (None, [], "")})
+    state["history"].append(entry)
+
+
+# --------------------------------------------------------------------------- helpers
+
+def latest_review(task: dict) -> dict | None:
+    return task["reviews"][-1] if task["reviews"] else None
+
+
+def review_required(task: dict) -> bool:
+    return task["review_policy"] != "none"
+
+
+def evidence_gate(task_or_pkg: dict, steps: list[dict], snapshot: str) -> list[str]:
+    """Missing evidence for required steps at the given snapshot."""
+    missing = []
+    for step in steps:
+        if not step.get("required", True):
+            continue
+        matches = [e for e in task_or_pkg["evidence"] if e["step"] == step["name"] and e.get("snapshot") == snapshot]
+        if not matches or matches[-1]["status"] != "passed":
+            last = matches[-1]["status"] if matches else "not_executed"
+            missing.append(f"validation step '{step['name']}' has no passing evidence at snapshot {snapshot[:12]} "
+                           f"(latest: {last})")
+    return missing
+
+
+def task_gate_steps(cfg: dict, task: dict) -> list[dict]:
+    profile = cfg["validation"]["profiles"].get(task.get("validation_profile") or "")
+    if not profile:
+        return []
+    owners = {"worker", "orchestrator"}
+    if cfg["workflow"]["reviewer_runs_validation"]:
+        owners.add("reviewer")
+    return [s for s in profile["steps"] if s["owner"] in owners]
+
+
+def package_gate_steps(cfg: dict, state: dict, manifest: dict) -> tuple[str | None, list[dict]]:
+    integration = manifest.get("integration") or {}
+    name = integration.get("validation_profile") or cfg["validation"].get("integration_profile")
+    if name:
+        return name, list(cfg["validation"]["profiles"][name]["steps"])
+    default = cfg["validation"].get("default_profile")
+    if default:
+        return default, [s for s in cfg["validation"]["profiles"][default]["steps"] if s["owner"] == "closeout"]
+    return None, []
+
+
+def guard_phase(task_id: str, task: dict, event: str) -> None:
+    allowed, _ = TASK_EVENTS[event]
+    if task["phase"] not in allowed:
+        raise AidfError(f"invalid transition: task {task_id} is '{task['phase']}', '{event}' requires one of "
+                        f"{', '.join(allowed)}")
+
+
+def set_phase(state: dict, task_id: str, task: dict, phase: str, event: str, **extra: Any) -> None:
+    previous = task["phase"]
+    task["phase"] = phase
+    record(state, event, task_id, previous, phase, **extra)
+
+
+def next_action_for(task: dict) -> str:
+    phase = task["phase"]
+    if phase == "changes_requested" and task["attempts"]["fix"] >= task["attempts"]["max_fix"]:
+        return "fix budget exhausted: block the task (or the user extends the budget)"
+    return {
+        "pending": "start",
+        "implementing": "worker implements, then submit",
+        "awaiting_review": "review-start",
+        "reviewing": "reviewer decides: review-pass or review-fail",
+        "changes_requested": "fix-start (same worker unless escalated)",
+        "fixing": "worker fixes, then submit",
+        "validating": "run orchestrator validation, then complete",
+        "completed": "none",
+        "blocked": "resolve blocker, then unblock",
+    }[phase]
+
+
+def apply_package_transition(state: dict, event: str, allowed: tuple[str, ...], target: str, **extra: Any) -> None:
+    if state["status"] not in allowed:
+        raise AidfError(f"invalid package transition: package is '{state['status']}', '{event}' requires one of "
+                        f"{', '.join(allowed)}")
+    previous = state["status"]
+    state["status"] = target
+    record(state, event, None, previous, target, **extra)
+
+
+def check_package_running(state: dict, event: str) -> None:
+    if state["status"] != "running":
+        raise AidfError(f"package is '{state['status']}'; '{event}' requires a running package "
+                        "(aidf package <id> start|resume)")
+

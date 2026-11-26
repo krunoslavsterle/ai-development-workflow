@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-development-framework/schemas/manifest.schema.json",
+  "title": "AI Development Framework execution manifest (schema v1)",
+  "description": "Structure of increments/<id>/manifest.yaml. Cross-references (dependencies, cycles, agents, profiles, files, Git baseline, approval) are checked by `aidf validate`.",
+  "type": "object",
+  "required": ["schema_version", "framework_version", "mode", "execution_id", "source", "repository", "workstreams", "tasks"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "framework_version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+"},
+    "mode": {"const": "increment"},
+    "execution_id": {"$ref": "#/$defs/id"},
+    "title": {"type": "string"},
+    "source": {
+      "type": "object",
+      "required": ["provider", "increment_id", "plan_revision"],
+      "properties": {
+        "provider": {"enum": ["local", "external"]},
+        "increment_id": {"type": "string", "minLength": 1},
+        "plan_revision": {"type": ["string", "integer"]},
+        "approval_ref": {"type": ["string", "null"]},
+        "requirement_refs": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "repository": {
+      "type": "object",
+      "required": ["base_commit"],
+      "properties": {"base_commit": {"type": "string", "pattern": "^[0-9a-f]{7,64}$"}}
+    },
+    "defaults": {
+      "allOf": [{"$ref": "#/$defs/overrides"}],
+      "properties": {
+        "reuse_worker": {"type": "boolean"},
+        "reuse_reviewer": {"type": "boolean"},
+        "rereview": {"enum": ["delta", "full"]}
+      }
+    },
+    "workstreams": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "allOf": [{"$ref": "#/$defs/overrides"}],
+        "properties": {"description": {"type": "string"}}
+      }
+    },
+    "integration": {
+      "type": "object",
+      "properties": {
+        "validation_profile": {"type": "string"},
+        "review": {
+          "type": "object",
+          "properties": {
+            "reviewer": {"type": "string"},
+            "reasoning": {"$ref": "#/$defs/reasoning"},
+            "focus": {"type": "array", "items": {"$ref": "#/$defs/ref"}}
+          }
+        }
+      }
+    },
+    "tasks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "allOf": [{"$ref": "#/$defs/overrides"}],
+        "required": ["id", "specification", "workstream"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$"},
+          "title": {"type": "string"},
+          "specification": {"$ref": "#/$defs/ref"},
+          "workstream": {"type": "string"},
+          "depends_on": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+          "required_context": {"type": "array", "items": {"$ref": "#/$defs/ref"}},
+          "optional_context": {"type": "array", "items": {"$ref": "#/$defs/ref"}},
+          "review_batch": {"type": "string"},
+          "scope": {"type": "array", "items": {"type": "string"}},
+          "source_ref": {"type": ["string", "null"]}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},
+    "ref": {"type": "string", "minLength": 1, "not": {"pattern": "(^/|(^|/)\\.\\.(/|$))"}},
+    "reasoning": {"enum": ["minimal", "low", "medium", "high", "xhigh"]},
+    "overrides": {
+      "type": "object",
+      "properties": {
+        "worker": {"type": "string"},
+        "reasoning": {"$ref": "#/$defs/reasoning"},
+        "reviewer": {"type": "string"},
+        "reviewer_reasoning": {"$ref": "#/$defs/reasoning"},
+        "review_policy": {"enum": ["none", "batch", "full", "strict"]},
+        "validation_profile": {"type": "string"},
+        "max_fix_attempts": {"type": "integer", "minimum": 0, "maximum": 10}
+      }
+    }
+  }
+}

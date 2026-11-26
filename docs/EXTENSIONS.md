@@ -1,0 +1,64 @@
+# Project extensions
+
+Projects add their own agents, skills and validation without changing framework files.
+Extensions are project-owned and never touched by updates.
+
+## Registering an agent
+
+1. Create the Codex agent file `.codex/agents/<name>.toml` (fields `name`, `description`,
+   `developer_instructions`; optionally `model`/`model_reasoning_effort` to lock a model).
+   Its name must not collide with framework agents.
+2. Optional skill: `.agents/skills/<skill>/SKILL.md` with `name` and `description`.
+3. Register it in `.ai-framework/project.yaml`:
+
+```yaml
+agents:
+  extensions:
+    asset-generator:
+      purpose: Generate visual assets.
+      role: worker                     # worker | reviewer | specialist (default worker)
+      skill: generate-game-assets      # passed to the worker in its task brief
+      reviewer: asset-reviewer         # default reviewer for its tasks
+      validation_profile: visual-assets
+      reasoning: medium
+    asset-reviewer:
+      purpose: Independently review generated assets.
+      role: reviewer
+      skill: review-game-assets
+    technology-specialist:
+      purpose: Resolve technology-specific problems.
+      role: specialist                 # assignable like a worker
+```
+
+4. `aidf config validate` (and `aidf doctor`) checks names, roles, profiles and that the
+   agent and skill files exist.
+
+## Using extensions
+
+The planner assigns them like framework agents:
+
+```yaml
+workstreams:
+  assets: { worker: asset-generator, reasoning: medium }
+tasks:
+  - id: T04
+    workstream: assets
+    reviewer: asset-reviewer            # optional; defaults to the extension's reviewer
+    validation_profile: visual-assets   # optional; defaults to the extension's profile
+```
+
+The orchestrator has no hard-coded worker list: it spawns the `agent_type` returned by
+`aidf`. Model mapping works the same way (`models.profiles.asset-generator`).
+
+## Shared protocol
+
+Extension agents follow the same contracts as framework agents:
+
+- workers: implement-task skill semantics (brief, result file, YAML status, no scope
+  widening); the project skill adds the technology-specific procedure;
+- reviewers: review-task semantics (snapshot-bound, stable finding IDs, PASS/FAIL);
+- retry budget, escalation, evidence and completion gates are enforced by `aidf` for every
+  agent.
+
+Put technology-specific rules in the extension skill or project documents, not in framework
+files. Keep extension instructions short; they are loaded per task.

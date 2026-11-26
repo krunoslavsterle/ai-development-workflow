@@ -1,0 +1,54 @@
+# Execution manifest (schema v1): the approved execution plan of one increment.
+# Runtime progress lives in execution/state.json, never here.
+# Validate with: .ai-framework/scripts/aidf validate {{EXECUTION_ID}}
+schema_version: 1
+framework_version: "{{FRAMEWORK_VERSION}}"
+
+mode: increment
+execution_id: "{{EXECUTION_ID}}"
+title: "{{TITLE}}"
+
+source:
+  provider: "{{PROVIDER}}"             # local | external
+  increment_id: "{{EXECUTION_ID}}"     # source-system increment id
+  plan_revision: "1"                   # increment on every approved plan change, then `aidf prepare --refresh`
+  approval_ref: "<approval-reference>" # who/where the plan was approved; required by default policy
+  requirement_refs: []                 # optional source IDs/revisions, e.g. ["REQ-12@r3"]
+
+repository:
+  base_commit: "{{BASE_COMMIT}}"       # verified Git baseline
+
+defaults:
+  max_fix_attempts: 2
+  reuse_worker: true
+  reuse_reviewer: true
+  rereview: delta                      # delta | full
+  reviewer: reviewer
+  review_policy: full                  # none | batch | full | strict
+  validation_profile: default
+
+workstreams:                           # tasks sharing technical context reuse one worker session
+  core:
+    worker: worker-strong
+    reasoning: medium
+
+# integration:                         # optional package-level gates
+#   validation_profile: integration
+#   review:
+#     reviewer: reviewer
+#     reasoning: high
+#     focus: [context/shared.md]
+
+tasks:
+  - id: T01
+    title: "<task title>"
+    specification: tasks/T01.md
+    workstream: core
+    depends_on: []
+    required_context:
+      - context/shared.md
+    optional_context: []
+    # Task-level overrides (optional): worker, reasoning, reviewer, reviewer_reasoning,
+    # review_policy, review_batch, validation_profile, max_fix_attempts,
+    # scope (expected path globs), source_ref (external task id).
+    # Project sources may be referenced as "project:<relative path>".

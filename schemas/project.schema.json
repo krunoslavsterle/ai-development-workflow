@@ -1,0 +1,164 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-development-framework/schemas/project.schema.json",
+  "title": "AI Development Framework project configuration (schema v1)",
+  "description": "Editor/CI schema for .ai-framework/project.yaml. The authoritative validator is `aidf config validate`.",
+  "type": "object",
+  "required": ["schema_version", "project"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "project": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {"name": {"type": "string", "minLength": 1}, "type": {"type": "string"}}
+    },
+    "documentation": {
+      "type": "object",
+      "properties": {
+        "provider": {"enum": ["local", "external"]},
+        "requirements": {"$ref": "#/$defs/relpath"},
+        "task_source": {"$ref": "#/$defs/relpath"},
+        "external": {
+          "type": "object",
+          "required": ["name"],
+          "properties": {
+            "name": {"type": "string"},
+            "mcp_server": {"type": "string"},
+            "protocol": {"$ref": "#/$defs/relpath"}
+          }
+        }
+      }
+    },
+    "architecture": {"type": "object", "additionalProperties": {"$ref": "#/$defs/relpath"}},
+    "instructions": {"type": "object", "additionalProperties": {"anyOf": [{"$ref": "#/$defs/relpath"}, {"type": "array", "items": {"$ref": "#/$defs/relpath"}}]}},
+    "validation": {
+      "type": "object",
+      "properties": {
+        "default_profile": {"type": ["string", "null"]},
+        "integration_profile": {"type": ["string", "null"]},
+        "profiles": {"type": "object", "additionalProperties": {"$ref": "#/$defs/profile"}}
+      }
+    },
+    "workflow": {
+      "type": "object",
+      "properties": {
+        "single_writer": {"type": "boolean"},
+        "require_plan_approval": {"type": "boolean"},
+        "require_independent_review": {"type": "boolean"},
+        "require_manual_acceptance": {"type": "boolean"},
+        "standalone_requires_approval": {"type": "boolean"},
+        "max_fix_attempts": {"type": "integer", "minimum": 0, "maximum": 10},
+        "reuse_worker_sessions": {"type": "boolean"},
+        "reuse_reviewer_sessions": {"type": "boolean"},
+        "default_review_policy": {"$ref": "#/$defs/review_policy"},
+        "rereview": {"enum": ["delta", "full"]},
+        "reviewer_runs_validation": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "execution": {
+      "type": "object",
+      "properties": {
+        "directory": {"$ref": "#/$defs/relpath"},
+        "snapshot_exclude": {"type": "array", "items": {"type": "string"}}
+      },
+      "additionalProperties": false
+    },
+    "retention": {
+      "type": "object",
+      "properties": {
+        "evidence_dir": {"$ref": "#/$defs/relpath"},
+        "metrics_dir": {"$ref": "#/$defs/relpath"},
+        "keep_logs": {"enum": ["none", "failed", "all"]}
+      },
+      "additionalProperties": false
+    },
+    "models": {
+      "type": "object",
+      "properties": {
+        "default_worker": {"type": "string"},
+        "default_reasoning": {"$ref": "#/$defs/reasoning"},
+        "default_reviewer_reasoning": {"$ref": "#/$defs/reasoning"},
+        "fallback": {"enum": ["escalate", "block", "parent"]},
+        "profiles": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "model": {"type": ["string", "null"]},
+              "reasoning": {"anyOf": [{"$ref": "#/$defs/reasoning"}, {"type": "array", "items": {"$ref": "#/$defs/reasoning"}}]}
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "agents": {
+      "type": "object",
+      "properties": {
+        "extensions": {
+          "type": "object",
+          "propertyNames": {"pattern": "^[a-z0-9][a-z0-9-]{0,63}$"},
+          "additionalProperties": {
+            "type": "object",
+            "required": ["purpose"],
+            "properties": {
+              "purpose": {"type": "string", "minLength": 1},
+              "role": {"enum": ["worker", "reviewer", "specialist"]},
+              "skill": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"},
+              "reviewer": {"type": "string"},
+              "validation_profile": {"type": "string"},
+              "reasoning": {"$ref": "#/$defs/reasoning"}
+            }
+          }
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "properties": {
+        "codex_home": {"type": ["string", "null"]},
+        "currency": {"type": "string"},
+        "pricing": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {"input": {"type": "number"}, "cached_input": {"type": "number"}, "output": {"type": "number"}}
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "relpath": {"type": "string", "minLength": 1, "not": {"pattern": "(^/|(^|/)\\.\\.(/|$))"}},
+    "reasoning": {"enum": ["minimal", "low", "medium", "high", "xhigh"]},
+    "review_policy": {"enum": ["none", "batch", "full", "strict"]},
+    "command": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}]},
+    "step": {
+      "type": "object",
+      "required": ["name", "run"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"},
+        "run": {"$ref": "#/$defs/command"},
+        "owner": {"enum": ["worker", "orchestrator", "reviewer", "closeout"]},
+        "timeout_seconds": {"type": "integer", "minimum": 1},
+        "required": {"type": "boolean"},
+        "report": {
+          "type": "object",
+          "required": ["format", "path"],
+          "properties": {"format": {"const": "junit"}, "path": {"$ref": "#/$defs/relpath"}}
+        }
+      },
+      "additionalProperties": false
+    },
+    "profile": {
+      "type": "object",
+      "properties": {
+        "steps": {"type": "array", "items": {"$ref": "#/$defs/step"}},
+        "manual": {"type": "array", "items": {"type": "string"}},
+        "instructions": {"$ref": "#/$defs/relpath"}
+      },
+      "additionalProperties": {"$ref": "#/$defs/command"}
+    }
+  }
+}

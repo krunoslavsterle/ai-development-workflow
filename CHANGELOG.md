@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes are documented here. The project follows semantic versioning.
+
+## [1.0.0] - unreleased
+
+### Added
+
+- Codex agents: `planner`, `orchestrator`, `worker-weak`, `worker-strong`, `reviewer`
+  (no locked models; project mapping applied at spawn time).
+- Skills: `plan-increment`, `execute-increment`, `execute-standalone`, `implement-task`,
+  `review-task`, `close-increment`, `close-standalone`.
+- Templates for plans, context, task specifications, standalone tasks, manifest, execution
+  state, worker and review results, plus project bootstrap files (`project.yaml`,
+  `AGENTS.md`, `.codex/config.toml`).
+- `aidf` deterministic helper: configuration and manifest validation, package
+  init/prepare/refresh, writer ownership and conflict detection, task and package state
+  machines with enforced gates, Git tree snapshots and scoped diffs, validation runner with
+  structured summaries, sessions, checkpoints, resume, documentation sync records,
+  closeout with evidence and metrics retention, safe cleanup, Codex log metrics.
+- `install.sh` / `update.sh`: installation from Git revisions, managed-files manifest with
+  hashes, conflict detection, dry-run, journaled transactions with rollback, idempotence,
+  refusal while packages are unfinished.
+- JSON schemas, reference documentation, Unity and .NET examples (illustrative).
+
+### Not included
+
+- Automated test suite (deferred by decision for this phase).
+- Verified runs against a real Codex runtime (see `docs/CODEX_COMPATIBILITY.md`).

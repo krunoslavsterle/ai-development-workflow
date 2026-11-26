@@ -1,0 +1,55 @@
+# Illustrative .NET service configuration.
+schema_version: 1
+
+project:
+  name: ExampleBillingService
+  type: backend
+
+documentation:
+  provider: local
+  requirements: docs/requirements/
+  task_source: docs/tasks/
+
+architecture:
+  system_map: docs/architecture/SYSTEM_MAP.md
+  systems: docs/architecture/systems/
+  decisions: docs/architecture/decisions/
+
+instructions:
+  coding_standards: docs/development/CODING_STANDARDS.md
+
+validation:
+  default_profile: default
+  integration_profile: integration
+  profiles:
+    default:
+      steps:
+        - { name: build, run: scripts/build.sh, owner: worker, timeout_seconds: 600 }
+        - name: unit-tests
+          run: scripts/unit-tests.sh
+          owner: worker
+          timeout_seconds: 1200
+          report: { format: junit, path: "TestResults/unit/*.xml" }
+    integration:
+      steps:
+        - { name: integration-tests, run: scripts/integration-tests.sh, owner: orchestrator, timeout_seconds: 2400 }
+
+workflow:
+  require_manual_acceptance: false      # merged through normal PR review instead
+  standalone_requires_approval: false
+
+retention:
+  evidence_dir: docs/development/evidence/   # committed evidence summaries
+  keep_logs: failed
+
+models:
+  default_worker: worker-strong
+  profiles:
+    worker-weak:   { model: example-small-model, reasoning: [low, medium, high] }
+    worker-strong: { model: example-large-model, reasoning: [medium, high] }
+    reviewer:      { model: example-large-model, reasoning: [medium, high] }
+
+metrics:
+  pricing:
+    example-large-model: { input: 1.25, cached_input: 0.125, output: 10.0 }
+    example-small-model: { input: 0.25, cached_input: 0.025, output: 2.0 }
