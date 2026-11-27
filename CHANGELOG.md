@@ -2,7 +2,12 @@
 
 All notable changes are documented here. The project follows semantic versioning.
 
-## [1.0.0] - unreleased
+## [1.1.0] - 2026-11-27
+
+- The main session coordinates planning and execution. A dedicated planner drafts the package and handles targeted revisions in the same session when possible.
+- New increment manifests inherit project routing, validation and recovery defaults.
+
+## [1.0.0]
 
 ### Added
 

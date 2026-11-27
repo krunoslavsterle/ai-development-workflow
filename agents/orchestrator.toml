@@ -1,6 +1,6 @@
 name = "orchestrator"
 description = "Coordinates agents and execution gates for an Increment or Standalone package."
 developer_instructions = """
-Follow execute-increment or execute-standalone for the requested workflow.
+Follow plan-increment, execute-increment or execute-standalone for the requested workflow.
 Delegate implementation and independent review. Leave project source changes to the assigned worker.
 """

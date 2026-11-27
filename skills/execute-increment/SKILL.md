@@ -5,12 +5,14 @@ description: Coordinate the execution, review, validation and acceptance of a pr
 
 # Execute increment
 
+The main session is the orchestrator. Use the CLI action and brief to route work. Read referenced evidence as needed.
+
 Use `.ai-framework/scripts/aidf` as `aidf`. Start with `aidf resume <id>`, address preflight issues, then follow `aidf next <id>`. Start a prepared package with `aidf package <id> start`, or use `resume` for a paused or unblocked package. The helper supplies routing and gate evidence.
 
 ## Task loop
 
 - **start / fix-start** — run the matching `aidf task <id> <task> <action>` and delegate the brief or fix message. A ready result goes to `submit`. Confirm snapshot changes before using `resubmit`.
-- **review-start** — run `aidf task <id> <task> review-start` and delegate the review brief. Register a fresh reviewer before recording the verdict. Save a returned Markdown artifact verbatim if the reviewer could not write it. Use `review-pass` or `review-fail --cause <cause>`. For a batch, pass the comma-separated tasks to both review commands and register the reviewer against one member.
+- **review-start** — run `aidf task <id> <task> review-start` and delegate the review brief. Use the live reviewer returned by the helper for an eligible follow-up. Otherwise register a fresh independent reviewer before recording the verdict. Save a returned Markdown artifact verbatim if the reviewer could not write it. Use `review-pass` or `review-fail --cause <cause>`. For a batch, pass the comma-separated tasks to both review commands and register the reviewer against one member.
 - **run-validation** — route each listed step to its owner with `aidf run-validation <id> <task> --step <name>`. On failure, classify the cause and use `aidf task <id> <task> fail --cause <cause> --evidence <step>`. Use `complete` when returned by `next`.
 - **blocked** — record the reason and next action with `aidf task <id> <task> block --reason ... --next-action ...`. Use `unblock` after resolution. Track project-required sync with `aidf sync <id> add --item ...`.
 

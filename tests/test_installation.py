@@ -16,6 +16,7 @@ class InstallationTests(InstalledCliTestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        cls.base_version = (cls.framework / "VERSION").read_text().strip()
         (cls.framework / "docs/fixture-release.md").write_text("Second revision\n", encoding="utf-8")
         (cls.framework / "VERSION").write_text("1.0.1\n", encoding="utf-8")
         cls.update_revision = commit_repository(cls.framework, cls.git_env, "Second fixture release")
@@ -51,7 +52,7 @@ class InstallationTests(InstalledCliTestCase):
         self.assertEqual(list(target.iterdir()), [])
 
     def test_update_and_rollback_preserve_project_files_and_match_hashes(self):
-        before = self.assert_managed_manifest(self.revision, "1.0.0")
+        before = self.assert_managed_manifest(self.revision, self.base_version)
         managed_contents = self.installed_files()
         owned = {
             ".ai-framework/project.yaml": (self.project / ".ai-framework/project.yaml").read_text(),
@@ -72,7 +73,7 @@ class InstallationTests(InstalledCliTestCase):
         updated = self.assert_managed_manifest(self.update_revision, "1.0.1")
         self.assertIn(".ai-framework/docs/fixture-release.md", updated["files"])
         self.install_command("update.sh", self.revision)
-        self.assertEqual(self.assert_managed_manifest(self.revision, "1.0.0"), before)
+        self.assertEqual(self.assert_managed_manifest(self.revision, self.base_version), before)
         self.assertEqual(self.installed_files(), managed_contents)
         self.assertFalse((self.project / ".ai-framework/docs/fixture-release.md").exists())
         for ref, contents in owned.items():

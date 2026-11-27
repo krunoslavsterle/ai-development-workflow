@@ -1,17 +1,13 @@
 ---
 name: plan-increment
-description: Plan an Increment or complex Standalone task from approved requirements.
+description: Delegate planning of an Increment or complex Standalone task and coordinate plan approval and preparation.
 ---
 
 # Plan increment
 
-Use `.ai-framework/scripts/aidf` for configuration and package checks. Consult [planning contracts](../../../.ai-framework/docs/PLANNING.md) for artifact details in an installed project.
+The main session is the orchestrator for planning and execution. The planner session authors the draft.
 
-1. Run `aidf config validate`. Read the approved local requirements or follow the configured external provider protocol. Record source revisions. Check the architecture system map first, then the affected system docs and ADRs. Verify only the code and tests the plan depends on.
-2. Use `aidf init increment <id> --title "<title>"`. Add `--small` for one context file. For Standalone use `aidf init standalone --title "<title>"` and fill `task.md` with its routing front matter.
-3. Put outcomes, scope and decisions in the Increment overview. Place each shared contract and verified entry point in one context file. Use the emitted task template for a single spec per task, including external requirements. A task should be independently verifiable. Put dependencies, role assignments, validation and required or optional context references in the manifest. Refer to existing project files as `project:<path>`.
-4. Surface missing contracts and open decisions for approval. Record the authority's reference in `source.approval_ref` or the Standalone front matter when required. Run `aidf validate <id>`, fix errors, then run `aidf prepare <id>`.
-
-Read `.ai-framework/docs/MODEL_SELECTION.md` for a non-default assignment. Project agents can be selected through `agents.extensions`. For a revision, edit the affected files, increment the plan revision, record the new approval and run `aidf prepare <id> --refresh`.
-
-Return the execution ID, package path, task count and open decisions.
+1. Run `.ai-framework/scripts/aidf config validate`. Resolve the increment ID or source link and locate any existing package or external draft. For an external source, read the configured provider protocol.
+2. For a revision of the same increment, follow up with its live planner using the package path, affected task IDs and requested changes. For a new draft, a material change of scope or an unavailable planner, start one planner with fresh context (disable conversation inheritance). Use the runtime's named `planner` role when available. Resolve the assignment with `aidf model planner --reasoning high` and pass the supported model and reasoning settings. Give the planner the source reference, project checkout, existing package location if any, and [the draft procedure](references/draft-plan.md). Send references instead of copying documents. Request the local draft and wait for it before presenting or publishing it. When the runtime lacks named roles, give the same brief and procedure to a fresh session with access to the checkout and record the fallback. If no separate session can do the work, report the blocker. An existing draft without planner involvement can be handed to the planner for review and revision.
+3. Keep the planner's actual session ID if available. Follow the provider protocol for any authorized publication and reconciliation, and present the draft, source link and open decisions. Wait for actual plan approval if required. A follow-up approving the same draft continues from this step.
+4. Record the approval reference in `source.approval_ref` or in the Standalone front matter. Run `aidf validate <id>`, then `aidf prepare <id>`. For a prepared package with an approved revision, use `aidf prepare <id> --refresh`. Register the recorded planner ID with `aidf session <id> --role planner --id <session-id>` after preparation. Report the execution ID, package path and status. Execution begins through the execution skill when authorized.

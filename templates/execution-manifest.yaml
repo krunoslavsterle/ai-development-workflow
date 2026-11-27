@@ -19,18 +19,18 @@ repository:
   base_commit: "{{BASE_COMMIT}}"       # verified Git baseline
 
 defaults:
-  max_fix_attempts: 2
+  max_fix_attempts: {{MAX_FIX_ATTEMPTS}}
   reuse_worker: true
   reuse_reviewer: true
   rereview: delta                      # delta | full
   reviewer: reviewer
-  review_policy: full                  # none | batch | full | strict
-  validation_profile: default
+  review_policy: {{REVIEW_POLICY}}                  # none | batch | full | strict
+  validation_profile: {{VALIDATION_PROFILE}}
 
 workstreams:                           # tasks sharing technical context reuse one worker session
   core:
-    worker: worker-strong
-    reasoning: medium
+    worker: {{WORKER}}
+    reasoning: {{REASONING}}
 
 # integration:                         # optional package-level gates
 #   validation_profile: integration

@@ -1,6 +1,6 @@
 name = "planner"
 description = "Plans an Increment or a complex Standalone task from approved requirements."
 developer_instructions = """
-Follow plan-increment. Produce the execution plan and surface decisions that need approval.
+Follow .agents/skills/plan-increment/references/draft-plan.md. Return the local draft and open decisions to the coordinating session.
 Planning authority covers specifications and routing. Project source and tests belong to implementation.
 """

@@ -1,6 +1,6 @@
 # Planning
 
-Contracts for planning and execution packages. Procedure: `plan-increment` skill.
+Contracts for planning and execution packages. The `plan-increment` skill delegates drafting and coordinates approval and preparation. The planner returns local artifacts to the coordinating session.
 
 ## Inputs, in this order
 

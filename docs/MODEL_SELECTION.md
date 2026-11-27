@@ -64,7 +64,7 @@ spawning. The generic agent files leave both settings open.
   and `--reasoning`. The requested assignment is stored separately. When a
   runtime field is unavailable, leave it unset.
 
-The main session (planner or orchestrator) runs on the model the user starts Codex with,
+The main session orchestrates planning and execution. Set its startup model and effort in the trusted project’s .codex/config.toml or when starting Codex,
 e.g. `codex -m <model> -c model_reasoning_effort="low"` for an economical orchestrator.
 
 ## Escalation

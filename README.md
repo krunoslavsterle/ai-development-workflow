@@ -86,9 +86,10 @@ Fix the typo in the login error message.
 $execute-standalone Fix invoice total rounding (customer report #123).
 
 # Increment Mode (fresh session per increment recommended)
-$plan-increment Plan increment INC-007 from docs/tasks/INC-007.md
+$plan-increment INC-007 from docs/tasks/INC-007.md
+# Review and approve the draft, then authorize execution.
 $execute-increment INC-007
-$close-increment INC-007
+# The execution skill routes closeout when all gates are satisfied.
 ```
 
 Useful helper commands (`docs/HELPER.md`):

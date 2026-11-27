@@ -181,6 +181,10 @@ def init_increment(ctx: Ctx, increment_id: str | None, title: str | None, small:
         raise AidfError(f"package already exists: {ctx.rel(pkg)}")
     head = _require_head(ctx)
     values = {"EXECUTION_ID": increment_id, "FRAMEWORK_VERSION": framework_version(), "BASE_COMMIT": head,
+              "WORKER": ctx.cfg["models"]["default_worker"], "REASONING": ctx.cfg["models"]["default_reasoning"],
+              "MAX_FIX_ATTEMPTS": str(ctx.cfg["workflow"]["max_fix_attempts"]),
+              "REVIEW_POLICY": ctx.cfg["workflow"]["default_review_policy"],
+              "VALIDATION_PROFILE": ctx.cfg["validation"].get("default_profile") or "default",
               "TITLE": title or increment_id, "PROVIDER": ctx.cfg["documentation"]["provider"]}
     for sub in ("tasks", "execution/results", "execution/reviews", "execution/logs"):
         (pkg / sub).mkdir(parents=True, exist_ok=True)

@@ -6,7 +6,7 @@
 
 - **Direct** for small, clear changes. Implement in the current session and run `.ai-framework/scripts/aidf run-validation --profile <profile>`.
 - **Standalone** for one task with execution gates. Use `$execute-standalone`.
-- **Increment** for coordinated tasks. Use `$plan-increment` and `$execute-increment`.
+- **Increment** for coordinated tasks. The main session orchestrates. Use `$plan-increment` for delegated planning, then authorize execution with `$execute-increment`.
 - Read-only questions use ordinary repository inspection.
 
 ## Project
