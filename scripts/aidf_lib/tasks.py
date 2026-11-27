@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
-import tomllib
 from pathlib import Path
 
 from . import framework_version, gitops
 from .common import AidfError, atomic_write_text, dump, now_iso, safe_join, split_front_matter
-from .config import REASONING_LEVELS, is_worker, model_profile
+from .config import REASONING_LEVELS, is_worker
+from .models import spawn_parameters
 from .manifest import resolve_ref, validate_manifest
 from .packages import (
     Ctx, completion_issue, integration_review_issue, load_prepared_plan,
@@ -47,53 +47,6 @@ def _resolve_task_id(state: dict, task_id: str | None) -> str:
 
 
 # --------------------------------------------------------------------------- model resolution
-
-def spawn_parameters(ctx: Ctx, agent: str, reasoning: str) -> dict:
-    """Resolve the native Codex spawn parameters for a logical agent/profile.
-
-    Generic agent files do not lock a model; the selection is passed explicitly
-    at spawn time (`model`, `reasoning_effort`). A missing mapping is reported,
-    never silently replaced.
-    """
-    profile = model_profile(ctx.cfg, agent)
-    supported = profile["reasoning"]
-    effective = reasoning
-    notes = []
-    if supported and reasoning not in supported:
-        policy = ctx.cfg["models"]["fallback"]
-        higher = [lvl for lvl in REASONING_LEVELS[REASONING_LEVELS.index(reasoning) + 1:] if lvl in supported]
-        if policy == "escalate" and higher:
-            effective = higher[0]
-            notes.append(f"reasoning '{reasoning}' unsupported for {agent}; escalated to '{effective}'")
-        elif policy == "parent":
-            effective = None
-            notes.append(f"reasoning '{reasoning}' unsupported for {agent}; inheriting the runtime default")
-        else:
-            raise AidfError(f"reasoning '{reasoning}' is not available for {agent} "
-                            f"(supported: {', '.join(supported)}); re-plan or change models.profiles")
-    model = profile["model"]
-    agent_file = ctx.root / ".codex/agents" / f"{agent}.toml"
-    if agent_file.is_file():
-        try:
-            agent_settings = tomllib.loads(agent_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            raise AidfError(f"cannot read configuration for agent '{agent}': {exc}") from exc
-        for key, wanted in (("model", model), ("model_reasoning_effort", effective)):
-            locked = agent_settings.get(key)
-            if locked is not None and wanted is not None and locked != wanted:
-                raise AidfError(f"agent '{agent}' locks {key} to '{locked}', but the assignment requires '{wanted}'")
-        model = agent_settings.get("model", model)
-        effective = agent_settings.get("model_reasoning_effort", effective)
-    params = {"agent_type": agent, "fork_turns": "none", "reasoning_effort": effective}
-    if model:
-        params["model"] = model
-    else:
-        notes.append(f"no model mapped for {agent} in models.profiles; the runtime default subagent/parent "
-                     "model will be used")
-    if notes:
-        params["notes"] = notes
-    return params
-
 
 def _worker_assignment(ctx: Ctx, state: dict, task_id: str, *, same_task: bool = False) -> tuple[dict, dict | None]:
     task = state["tasks"][task_id]

@@ -15,6 +15,7 @@ import sys
 from . import framework_version, gitops
 from .common import AidfError, dump, load_yaml_file
 from .config import BUILTIN_AGENTS, CONFIG_REL, check_config_files, find_project_root, validate_config
+from .models import spawn_parameters
 from .packages import (
     Ctx, cleanup, closeout, init_increment, init_standalone, locate, make_ctx, new_id, package_event,
     prepare, status_summary, sync_event, validate_package,
@@ -22,7 +23,7 @@ from .packages import (
 from .state import FAILURE_CAUSES, TASK_EVENTS, load_state
 from .tasks import (
     checkpoint_cmd, diff_cmd, integration_review, next_tasks, resume_cmd, set_session, snapshot_cmd,
-    spawn_parameters, task_event, task_info,
+    task_event, task_info,
 )
 
 MIN_CODEX = (0, 149, 0)
@@ -64,6 +65,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     val = sub.add_parser("validate", help="validate package structure, manifest and state")
     val.add_argument("execution_id")
+    val.add_argument("--draft", action="store_true", help="inspect routing and final checks before approval")
 
     st = sub.add_parser("status", help="package list, or minimal status of one package")
     st.add_argument("execution_id", nargs="?")
@@ -254,7 +256,7 @@ def dispatch(args) -> dict:
     if cmd == "prepare":
         return prepare(ctx, args.execution_id, args.refresh)
     if cmd == "validate":
-        return validate_package(ctx, args.execution_id)
+        return validate_package(ctx, args.execution_id, draft=args.draft)
     if cmd == "status":
         return status_summary(ctx, args.execution_id)
     if cmd == "next":

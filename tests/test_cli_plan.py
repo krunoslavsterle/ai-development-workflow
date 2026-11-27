@@ -8,6 +8,30 @@ from cli_fixture import InstalledCliTestCase
 
 
 class PreparedPlanTests(InstalledCliTestCase):
+    def test_draft_previews_effective_routing_and_final_checks_without_approval(self):
+        execution_id, package = self.increment(approved=False)
+        config_path = self.project / ".ai-framework/project.yaml"
+        config = yaml.safe_load(config_path.read_text())
+        config["models"]["profiles"] = {"worker-strong": {"model": "fixture", "reasoning": ["high"]}}
+        self.write_yaml(config_path, config)
+        path = package / "manifest.yaml"
+        manifest = yaml.safe_load(path.read_text())
+        manifest["integration"] = {"validation_profile": "default"}
+        manifest["tasks"][0].update(worker="worker-strong", reasoning="medium")
+        self.write_yaml(path, manifest)
+        _, preview = self.aidf("validate", execution_id, "--draft")
+        self.assertTrue(any("requested medium, resolves to high" in w for w in preview["warnings"]))
+        route = next(item for item in preview["assignments"] if "T01" in item["uses"]
+                     and item["agent_type"] == "worker-strong")
+        self.assertEqual((route["requested_reasoning"], route["reasoning_effort"]), ("medium", "high"))
+        self.assertEqual([s["name"] for s in preview["final_validation"]["steps"]], ["build", "test"])
+        self.aidf("validate", execution_id, expected_code=1)
+        self.aidf("prepare", execution_id, expected_code=1)
+        self.assertFalse((package / "execution/state.json").exists())
+        manifest["tasks"][0]["specification"] = "missing.md"
+        self.write_yaml(path, manifest)
+        self.aidf("validate", execution_id, "--draft", expected_code=1)
+
     def revise(self, manifest_path, *, approval=True):
         manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
         manifest["source"]["plan_revision"] = "2"

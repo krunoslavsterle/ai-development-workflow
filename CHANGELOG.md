@@ -2,6 +2,10 @@
 
 All notable changes are documented here. The project follows semantic versioning.
 
+## [1.2.0] - 2026-11-27
+
+- Planning inspects effective assignments and final validation commands in the execution checkout with `aidf validate <id> --draft` before requesting approval.
+
 ## [1.1.1] - 2026-11-27
 
 - Orchestration runs in the main session through the planning and execution skills. Updates remove the obsolete managed agent and accept legacy project profiles with a migration warning.

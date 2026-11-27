@@ -15,6 +15,7 @@ Requires Python 3.11+ and PyYAML. Wrapper scripts: `prepare-execution.sh`,
 | `init increment [<id>] [--title] [--small]` | package skeleton (plan, context, manifest) with verified Git baseline |
 | `init standalone --title <t> [--slug]` | standalone package with generated id `S-<date>-<hex>` |
 | `new-id increment\|standalone` | unique id |
+| `validate <exec> --draft` | read-only pre-approval check with resolved assignments and final validation commands; missing approval is reported as a warning |
 | `validate <exec>` | manifest, references, dependencies, cycles, approval, state |
 | `prepare <exec> [--refresh]` | create execution state / apply an approved plan revision |
 | `status [<exec>]` | all packages (minimal metadata, writer) or one package |

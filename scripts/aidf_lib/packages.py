@@ -17,6 +17,7 @@ from .common import (
     now_iso, parse_iso, rel_to, safe_join, sha256_bytes, sha256_file, slugify, split_front_matter,
 )
 from .config import execution_dir, load_config
+from .models import spawn_parameters
 from .manifest import PROJECT_PREFIX, resolve_ref, validate_manifest
 from .state import (
     UNFINISHED, apply_package_transition, evidence_gate, invalidate_package_completion, load_state, mutate, new_state,
@@ -308,9 +309,9 @@ def load_prepared_plan(ctx: Ctx, pkg: Path, mode: str, state: dict) -> dict:
     return manifest
 
 
-def validate_package(ctx: Ctx, execution_id: str) -> dict:
+def validate_package(ctx: Ctx, execution_id: str, *, draft: bool = False) -> dict:
     pkg, mode = locate(ctx, execution_id)
-    manifest, errors, warnings = validate_manifest(ctx.root, ctx.cfg, pkg, mode)
+    manifest, errors, warnings = validate_manifest(ctx.root, ctx.cfg, pkg, mode, draft=draft)
     if mode == "increment" and not (pkg / "implementation-plan.md").is_file():
         errors.append("implementation-plan.md: missing")
     state_info = None
@@ -327,8 +328,31 @@ def validate_package(ctx: Ctx, execution_id: str) -> dict:
                     warnings.extend(plan_issues(ctx, pkg, mode, manifest, state))
         except AidfError as exc:
             errors.append(f"state: {exc.message}")
+    preview = {}
+    if draft and not errors:
+        assignments = {}
+        for task_id, task in manifest["_resolved"].items():
+            assignments.setdefault((task["worker"], task["reasoning"]), []).append(task_id)
+            if task["review_policy"] != "none":
+                assignments.setdefault((task["reviewer"], task["reviewer_reasoning"]), []).append(task_id)
+        review = (manifest.get("integration") or {}).get("review")
+        if review:
+            assignments.setdefault((review.get("reviewer", "reviewer"), review.get("reasoning", "high")), []).append("integration")
+        preview["assignments"] = []
+        for (agent, reasoning), uses in assignments.items():
+            try:
+                params = spawn_parameters(ctx, agent, reasoning)
+            except AidfError as exc:
+                errors.append(f"{', '.join(uses)}: {exc.message}")
+                continue
+            if params["reasoning_effort"] != reasoning:
+                effective = params["reasoning_effort"] or "runtime default"
+                warnings.append(f"{', '.join(uses)}: {agent} requested {reasoning}, resolves to {effective}")
+            preview["assignments"].append({"uses": uses, "requested_reasoning": reasoning, **params})
+        profile, steps = package_gate_steps(ctx.cfg, {}, manifest)
+        preview["final_validation"] = {"profile": profile, "steps": steps}
     return {"ok": not errors, "execution_id": execution_id, "mode": mode, "state": state_info or "draft",
-            "errors": errors, "warnings": warnings}
+            "errors": errors, "warnings": warnings, **preview}
 
 
 def prepare(ctx: Ctx, execution_id: str, refresh: bool) -> dict:

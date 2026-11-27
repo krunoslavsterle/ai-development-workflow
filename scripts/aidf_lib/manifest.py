@@ -101,7 +101,7 @@ def resolve_ref(root: Path, pkg: Path, ref: str, exec_dir: Path) -> Path:
     return safe_join(pkg, ref)
 
 
-def validate_manifest(root: Path, cfg: dict, pkg: Path, mode: str, *, check_git: bool = True) -> tuple[dict, list[str], list[str]]:
+def validate_manifest(root: Path, cfg: dict, pkg: Path, mode: str, *, check_git: bool = True, draft: bool = False) -> tuple[dict, list[str], list[str]]:
     """Validate the package manifest. Returns (normalized, errors, warnings)."""
     from . import gitops  # local import keeps module import cheap
     from .config import execution_dir
@@ -144,7 +144,7 @@ def validate_manifest(root: Path, cfg: dict, pkg: Path, mode: str, *, check_git:
     approval_required = cfg["workflow"]["require_plan_approval"] if mode == "increment" \
         else cfg["workflow"]["standalone_requires_approval"]
     if approval_required and _is_placeholder(source.get("approval_ref")):
-        errors.append("source.approval_ref: approval reference required by project policy")
+        (warnings if draft else errors).append("source.approval_ref: approval reference required by project policy")
     if mode == "increment" and _is_placeholder(source.get("increment_id")):
         errors.append("source.increment_id: required")
 

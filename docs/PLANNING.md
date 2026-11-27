@@ -98,6 +98,8 @@ Standalone packages carry the same fields in the front matter of `task.md`
 
 ## Approval and preparation
 
+Before presenting the draft, run `aidf validate <id> --draft` in the execution checkout. Match its final commands to the overview’s acceptance claims, including the contents of referenced scripts. Resolve unintended model fallbacks and distinguish missing prerequisites that require an owner decision.
+
 1. Obtain approval per project rules and record `source.approval_ref`.
 2. Run `aidf validate <id>` and fix errors.
 3. `aidf prepare <id>`: validates again, records spec hashes, manifest hash, Git baseline
