@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import framework_version, gitops
 from .common import AidfError, atomic_write_text, dump, now_iso, safe_join, split_front_matter
-from .config import REASONING_LEVELS, is_worker
+from .config import REASONING_LEVELS, is_worker, model_profile
 from .models import spawn_parameters
 from .manifest import resolve_ref, validate_manifest
 from .packages import (
@@ -728,22 +728,27 @@ def _escalate(ctx, pkg, mode, state, task_id, task, resolved, current, opts, tas
     worker = opts.get("worker")
     if not worker or not is_worker(ctx.cfg, worker):
         raise AidfError("escalate requires --worker <worker agent>")
-    reasoning = opts.get("reasoning") or task["reasoning"]
+    fixed = model_profile(ctx.cfg, worker)["plan_reasoning"]
+    reasoning = opts.get("reasoning") or fixed or task["reasoning"]
+    if not (opts.get("reason") or "").strip():
+        raise AidfError("escalate requires --reason describing the capability gap")
+    if fixed and worker == task["worker"] and reasoning == fixed and task["reasoning"] != fixed:
+        raise AidfError("escalation cannot lower the current worker reasoning")
     if reasoning not in REASONING_LEVELS:
         raise AidfError(f"invalid reasoning level: {reasoning}")
     if worker == task["worker"] and reasoning == task["reasoning"]:
         raise AidfError("escalation must change the worker or the reasoning level")
+    spawn = spawn_parameters(ctx, worker, reasoning)
     previous = {"worker": task["worker"], "reasoning": task["reasoning"], "session": task["worker_session"]}
     task.update(worker=worker, reasoning=reasoning, worker_session=None, actual_model=None, actual_reasoning=None)
     task["attempts"]["escalations"] += 1
     if task["phase"] == "fixing":
-        set_phase(state, task_id, task, "changes_requested", "escalate", worker=worker, reasoning=reasoning)
+        set_phase(state, task_id, task, "changes_requested", "escalate", worker=worker, reasoning=reasoning, reason=opts["reason"])
     else:
         record(state, "escalate", task_id, worker=worker, reasoning=reasoning, reason=opts.get("reason"))
     if task["phase"] == "blocked" and task["resume_phase"] == "fixing":
         task["resume_phase"] = "changes_requested"
-    handover = _worker_handover(ctx, pkg, mode, state, task_id, resolved[task_id],
-                                spawn_parameters(ctx, worker, reasoning))
+    handover = _worker_handover(ctx, pkg, mode, state, task_id, resolved[task_id], spawn)
     return {**handover, "previous": previous, "close_session": previous["session"],
             "fix_attempts_used": f"{task['attempts']['fix']}/{task['attempts']['max_fix']}"}
 

@@ -45,7 +45,7 @@ class SessionReuseTests(InstalledCliTestCase):
     def test_replacement_worker_gets_full_fix_brief_and_checkpoint(self):
         execution_id = self.prepare_workers()
         self.aidf("session", execution_id, "--task", "T01", "--role", "worker", "--id", "W",
-                  "--reasoning", "medium")
+                  "--reasoning", "medium", "--model", "gpt-6.2-sol")
         _, info = self.aidf("info", execution_id, "T01")
         self.write_artifact(info["result_ref"], "# Worker result\n")
         self.aidf("task", execution_id, "T01", "submit")
@@ -70,7 +70,11 @@ class SessionReuseTests(InstalledCliTestCase):
         self.assertTrue((self.project / checkpoint["specification"]).is_file())
         self.assertEqual(checkpoint["attempts"]["fix"], 1)
 
-        _, escalation = self.aidf("task", execution_id, "T01", "escalate",
+        self.aidf("task", execution_id, "T01", "escalate", "--worker", "worker-strong",
+                  "--reasoning", "high", expected_code=1)
+        self.aidf("task", execution_id, "T01", "escalate", "--worker", "worker-weak",
+                  "--reasoning", "high", "--reason", "Capability gap", expected_code=1)
+        _, escalation = self.aidf("task", execution_id, "T01", "escalate", "--reason", "Capability gap",
                                   "--worker", "worker-strong", "--reasoning", "high")
         self.assertEqual(escalation["fix_attempts_used"], "1/2")
         self.assertEqual(escalation["specification"], handover["specification"])

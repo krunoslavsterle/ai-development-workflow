@@ -70,11 +70,10 @@ models:
   default_reasoning: medium
   default_reviewer_reasoning: medium
   fallback: escalate                 # escalate | block | parent
-  profiles: {}
-  # Map logical agents to real models; omitted => runtime default (reported by aidf).
-  #   worker-weak:   { model: <smaller-model>, reasoning: [low, medium, high] }
-  #   worker-strong: { model: <capable-model>, reasoning: [medium, high, xhigh] }
-  #   reviewer:      { model: <capable-model>, reasoning: [medium, high] }
+  profiles:
+    worker-weak: {model: gpt-6.2-sol, plan_reasoning: low}
+    worker-strong: {model: gpt-6.2-sol, plan_reasoning: medium, escalation_reasoning: high}
+    # reviewer: {model: <review-model>, reasoning: [medium, high]}
 
 agents:
   extensions: {}

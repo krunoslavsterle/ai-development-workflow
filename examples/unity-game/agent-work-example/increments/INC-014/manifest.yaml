@@ -27,13 +27,10 @@ defaults:
 workstreams:
   gameplay:
     worker: worker-strong
-    reasoning: medium
   persistence:
     worker: worker-strong
-    reasoning: high
   assets:
     worker: asset-generator
-    reasoning: medium
 
 integration:
   review:

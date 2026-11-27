@@ -22,7 +22,6 @@ defaults:
 workstreams:
   export:
     worker: worker-strong
-    reasoning: medium
 
 integration:
   validation_profile: integration
@@ -42,5 +41,4 @@ tasks:
     depends_on: [T01]
     required_context: [context.md]
     optional_context: []
-    reasoning: low
     worker: worker-weak

@@ -18,16 +18,12 @@ Optimize the total cost until an accepted result, including failed attempts and 
 cycles. A cheaper model that needs two fix rounds is usually more expensive than a capable
 model that passes the first review. Do not force weak models because of unit price.
 
-| Profile | Use |
-|---|---|
-| weak / low | orchestration and administrative work |
-| weak / medium | predictable implementation with known patterns |
-| weak / high | well-defined but demanding work, when justified |
-| strong / medium | default for substantial implementation |
-| strong / high | complex systems and integration (state, lifecycle, persistence, cross-system) |
-| strong / xhigh | exceptional escalation, if the model supports it |
-| reviewer / medium | standard review |
-| reviewer / high | complex or critical systems; default for `strict` |
+New project configurations give both built-in workers the same model. Pick a profile for each workstream or standalone task. The project sets its initial reasoning:
+
+| Worker | Initial assignment | Execution escalation |
+|---|---|---|
+| worker-weak | gpt-6.2-sol, low | hand over to worker-strong |
+| worker-strong | gpt-6.2-sol, medium | high with a recorded reason |
 
 The planner uses a capable model with reasoning matched to the increment's complexity.
 Explain non-default assignments in the overview when they need an approval decision.
@@ -44,8 +40,8 @@ models:
   default_reviewer_reasoning: medium
   fallback: escalate            # escalate | block | parent
   profiles:
-    worker-weak:   { model: <smaller-model>, reasoning: [low, medium, high] }
-    worker-strong: { model: <capable-model>, reasoning: [medium, high, xhigh] }
+    worker-weak:   { model: gpt-6.2-sol, plan_reasoning: low }
+    worker-strong: { model: gpt-6.2-sol, plan_reasoning: medium, escalation_reasoning: high }
     reviewer:      { model: <capable-model>, reasoning: [medium, high] }
 ```
 
@@ -57,7 +53,9 @@ spawning. The generic agent files leave both settings open.
 
 - No `model` for an agent: the runtime default subagent/parent model is used and `aidf`
   says so in `notes`. Projects that want separate models must map them.
-- `reasoning` lists supported levels. A requested level that is not listed triggers
+- A fixed worker uses `plan_reasoning` and optionally one higher `escalation_reasoning`. The draft validator and preparation reject a conflicting plan assignment. Reviewers and legacy profiles can use `reasoning` to list supported levels.
+- Updates preserve existing project configuration. To adopt fixed workers, replace the worker profiles as shown above and remove conflicting worker reasoning overrides when revising drafts. Existing projects using the legacy syntax retain their routing behavior.
+- For legacy profiles, a requested level that is not listed triggers
   `fallback`: `escalate` uses the next higher supported level, `parent` inherits the
   runtime default, `block` refuses (re-plan or change the mapping).
 - Record the runtime-reported model and reasoning with `aidf session ... --model`

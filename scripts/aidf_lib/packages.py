@@ -182,7 +182,7 @@ def init_increment(ctx: Ctx, increment_id: str | None, title: str | None, small:
         raise AidfError(f"package already exists: {ctx.rel(pkg)}")
     head = _require_head(ctx)
     values = {"EXECUTION_ID": increment_id, "FRAMEWORK_VERSION": framework_version(), "BASE_COMMIT": head,
-              "WORKER": ctx.cfg["models"]["default_worker"], "REASONING": ctx.cfg["models"]["default_reasoning"],
+              "WORKER": ctx.cfg["models"]["default_worker"],
               "MAX_FIX_ATTEMPTS": str(ctx.cfg["workflow"]["max_fix_attempts"]),
               "REVIEW_POLICY": ctx.cfg["workflow"]["default_review_policy"],
               "VALIDATION_PROFILE": ctx.cfg["validation"].get("default_profile") or "default",
@@ -219,7 +219,6 @@ def init_standalone(ctx: Ctx, title: str, slug: str | None, metrics_since: str |
         (pkg / sub).mkdir(parents=True, exist_ok=True)
     values = {"EXECUTION_ID": execution_id, "FRAMEWORK_VERSION": framework_version(), "BASE_COMMIT": head,
               "TITLE": title, "WORKER": ctx.cfg["models"]["default_worker"],
-              "REASONING": ctx.cfg["models"]["default_reasoning"],
               "VALIDATION_PROFILE": ctx.cfg["validation"].get("default_profile") or "default",
               "REVIEW_POLICY": ctx.cfg["workflow"]["default_review_policy"]}
     atomic_write_text(pkg / "task.md", _render("standalone-task.md", values))

@@ -344,6 +344,13 @@ def validate_config(raw: Any) -> tuple[dict, list[str], list[str]]:
                 continue
             if profile.get("model") is not None and not isinstance(profile.get("model"), str):
                 errors.append(f"models.profiles.{agent}.model: must be a string")
+            if "plan_reasoning" in profile or "escalation_reasoning" in profile:
+                base = profile.get("plan_reasoning")
+                extra = profile.get("escalation_reasoning")
+                if not is_worker(cfg, agent) or base not in REASONING_LEVELS or "reasoning" in profile:
+                    errors.append(f"models.profiles.{agent}: fixed workers require plan_reasoning and omit reasoning")
+                elif extra is not None and extra not in REASONING_LEVELS[REASONING_LEVELS.index(base) + 1:]:
+                    errors.append(f"models.profiles.{agent}.escalation_reasoning: must exceed plan_reasoning")
             for level in as_levels(profile.get("reasoning")):
                 if level not in REASONING_LEVELS:
                     errors.append(f"models.profiles.{agent}.reasoning: invalid level '{level}'")
@@ -415,4 +422,5 @@ def execution_dir(root: Path, cfg: dict) -> Path:
 
 def model_profile(cfg: dict, agent: str) -> dict:
     profile = (cfg["models"].get("profiles") or {}).get(agent) or {}
-    return {"model": profile.get("model"), "reasoning": as_levels(profile.get("reasoning"))}
+    return {"model": profile.get("model"), "reasoning": as_levels(profile.get("reasoning")),
+            "plan_reasoning": profile.get("plan_reasoning"), "escalation_reasoning": profile.get("escalation_reasoning")}

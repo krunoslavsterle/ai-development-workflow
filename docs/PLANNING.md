@@ -64,8 +64,7 @@ without reading the rest of the increment. Project documents can be referenced d
 
 A workstream groups tasks that share technical context (same subsystem, same contracts).
 Tasks in one workstream with the same worker and reasoning reuse one worker session
-(`SESSION_MANAGEMENT.md`). Unrelated systems get separate workstreams. Set worker and
-reasoning per workstream; override per task only when a task differs.
+(`SESSION_MANAGEMENT.md`). Unrelated systems get separate workstreams. Select the worker profile per workstream. Override the worker per task when its complexity differs. Fixed workers get their initial reasoning from project configuration.
 
 ## Manifest contract (schema v1)
 
@@ -76,7 +75,7 @@ Required: `schema_version`, `framework_version` (same major as installed), `mode
 
 Task fields: `id` (unique, `[A-Za-z0-9_-]`), `specification` (inside the package),
 `workstream` (declared), `depends_on` (known ids, no cycles), `required_context`
-(existing files), `optional_context`, and overrides `worker`, `reasoning`, `reviewer`,
+(existing files), `optional_context`, and overrides `worker`, legacy `reasoning`, `reviewer`,
 `reviewer_reasoning`, `review_policy` (`none|batch|full|strict`), `review_batch`,
 `validation_profile`, `max_fix_attempts`, `scope` (expected path globs; changes outside
 are reported at submit), `source_ref`, `title`.

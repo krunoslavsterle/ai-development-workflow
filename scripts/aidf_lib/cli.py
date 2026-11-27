@@ -312,12 +312,12 @@ def dispatch(args) -> dict:
         pkg, _ = locate(ctx, args.execution_id)
         return {"ok": True, **collect(ctx, pkg, load_state(pkg), args.since)}
     if cmd == "model":
-        from .config import agent_role
+        from .config import agent_role, model_profile
         if agent_role(ctx.cfg, args.agent) is None:
             if args.agent == "orchestrator":
                 raise AidfError("The main session orchestrates. Set model and model_reasoning_effort in .codex/config.toml.")
             raise AidfError(f"unknown agent: {args.agent}")
-        reasoning = args.reasoning or ctx.cfg["models"]["default_reasoning"]
+        reasoning = args.reasoning or model_profile(ctx.cfg, args.agent)["plan_reasoning"] or ctx.cfg["models"]["default_reasoning"]
         return {"ok": True, **spawn_parameters(ctx, args.agent, reasoning)}
     raise AidfError(f"unknown command: {cmd}")
 

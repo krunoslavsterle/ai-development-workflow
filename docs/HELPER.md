@@ -60,7 +60,7 @@ new helper, or can be finished using the earlier helper.
 | `complete` | validating | completed | review + evidence gates at current snapshot |
 | `block --reason --next-action [--cause --attempted]` | any active | blocked | writes checkpoint |
 | `unblock` | blocked | previous phase | |
-| `escalate --worker [--reasoning]` | implementing, changes_requested, fixing, blocked | same (fixing -> changes_requested) | budget kept; checkpoint; new spawn parameters |
+| `escalate --worker <role> --reason <cause> [--reasoning <level>]` | implementing, changes_requested, fixing, blocked | same (fixing -> changes_requested) | budget kept; checkpoint; new spawn parameters |
 | `extend-budget --by N --reason` | changes_requested, blocked | same | explicit user decision only |
 | `reopen --reason [--findings]` | completed | changes_requested | package running (after `package reopen`) |
 

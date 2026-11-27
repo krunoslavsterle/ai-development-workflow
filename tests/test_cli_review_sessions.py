@@ -38,7 +38,7 @@ class ReviewSessionTests(InstalledCliTestCase):
         self.write_review(review, verdict="FAIL", blocking_finding_ids=["R01-F01"])
         _, failure = self.aidf("task", execution_id, "review-fail")
         self.assertEqual(failure["blocking_finding_ids"], ["R01-F01"])
-        self.aidf("task", execution_id, "escalate", "--reasoning", "high", "--worker", "worker-strong")
+        self.aidf("task", execution_id, "escalate", "--reason", "Capability gap", "--reasoning", "high", "--worker", "worker-strong")
         self.aidf("session", execution_id, "--role", "worker", "--id", "W2")
         self.aidf("session", execution_id, "--close", "W1")
         self.aidf("package", execution_id, "pause")
@@ -71,7 +71,7 @@ class ReviewSessionTests(InstalledCliTestCase):
             _, brief = self.aidf("task", execution_id, task_id, "start")
             if task_id == "T02":
                 self.assertEqual(brief["reuse_session"], "W1")
-            self.aidf("session", execution_id, "--task", task_id, "--role", "worker", "--id", author, "--reasoning", "medium")
+            self.aidf("session", execution_id, "--task", task_id, "--role", "worker", "--id", author, "--reasoning", "medium", "--model", "gpt-6.2-sol")
             self.write_artifact(brief["result_ref"], "# Batch worker result\n")
             self.aidf("task", execution_id, task_id, "submit")
         self.aidf("session", execution_id, "--close", "W1")

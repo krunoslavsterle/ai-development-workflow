@@ -20,6 +20,8 @@ def spawn_parameters(ctx: Ctx, agent: str, reasoning: str) -> dict:
     never silently replaced.
     """
     profile = model_profile(ctx.cfg, agent)
+    if profile["plan_reasoning"] and reasoning not in (profile["plan_reasoning"], profile["escalation_reasoning"]):
+        raise AidfError(f"reasoning '{reasoning}' is not configured for fixed worker {agent}")
     supported = profile["reasoning"]
     effective = reasoning
     notes = []

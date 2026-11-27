@@ -48,8 +48,8 @@ retention:
 models:
   default_worker: worker-strong
   profiles:
-    worker-weak:   { model: example-small-model, reasoning: [low, medium, high] }
-    worker-strong: { model: example-large-model, reasoning: [medium, high] }
+    worker-weak:   { model: example-small-model, plan_reasoning: low }
+    worker-strong: { model: example-large-model, plan_reasoning: medium, escalation_reasoning: high }
     reviewer:      { model: example-large-model, reasoning: [medium, high] }
 
 metrics:

@@ -86,8 +86,12 @@
             "type": "object",
             "properties": {
               "model": {"type": ["string", "null"]},
+              "plan_reasoning": {"$ref": "#/$defs/reasoning"},
+              "escalation_reasoning": {"$ref": "#/$defs/reasoning"},
               "reasoning": {"anyOf": [{"$ref": "#/$defs/reasoning"}, {"type": "array", "items": {"$ref": "#/$defs/reasoning"}}]}
-            }
+            },
+            "dependentRequired": {"escalation_reasoning": ["plan_reasoning"]},
+            "not": {"required": ["plan_reasoning", "reasoning"]}
           }
         }
       },

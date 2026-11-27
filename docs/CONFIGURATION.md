@@ -44,7 +44,7 @@ are rejected.
 | `models.default_worker` | `worker-strong` | worker when none is assigned |
 | `models.default_reasoning` | `medium` | worker reasoning default |
 | `models.default_reviewer_reasoning` | `medium` | reviewer reasoning default (`strict` -> `high`) |
-| `models.profiles.<agent>` | `{}` | `{model, reasoning: [levels]}` - see `MODEL_SELECTION.md` |
+| `models.profiles.<agent>` | `{}` | fixed workers use `model`, `plan_reasoning` and optional `escalation_reasoning`; legacy profiles use `reasoning: [levels]`. See `MODEL_SELECTION.md` |
 | `models.fallback` | `escalate` | unsupported reasoning: `escalate`, `block`, `parent` |
 | `agents.extensions.<name>` | `{}` | project agents - see `EXTENSIONS.md` |
 | `metrics.codex_home` | `$CODEX_HOME` or `~/.codex` | where Codex session logs are read |

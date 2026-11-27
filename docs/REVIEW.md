@@ -99,7 +99,7 @@ Classify the cause before any retry:
 |---|---|---|
 | `implementation_defect` | return to the same worker | changes_requested |
 | `misunderstood_requirement` | clarify the exact requirement in the fix message | changes_requested |
-| `insufficient_capability` | `escalate --worker <stronger> [--reasoning <level>]`, then fix | changes_requested |
+| `insufficient_capability` | `escalate --worker <stronger> --reason <cause> [--reasoning <level>]`, then fix | changes_requested |
 | `missing_contract` | return to the planner (re-plan, `prepare --refresh`) | blocked |
 | `contradictory_requirements` | planner or user | blocked |
 | `unsupported_finding` | `dispute --findings ...`; the reviewer justifies or withdraws (once per round) | awaiting_review |

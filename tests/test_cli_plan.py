@@ -32,6 +32,39 @@ class PreparedPlanTests(InstalledCliTestCase):
         self.write_yaml(path, manifest)
         self.aidf("validate", execution_id, "--draft", expected_code=1)
 
+    def test_fixed_profiles_resolve_before_dispatch_and_reject_planned_escalation(self):
+        execution_id, package = self.increment()
+        path = package / "manifest.yaml"
+        manifest = yaml.safe_load(path.read_text())
+        _, preview = self.aidf("validate", execution_id, "--draft")
+        workers = {entry["agent_type"]: (entry["model"], entry["reasoning_effort"])
+                   for entry in preview["assignments"] if entry["agent_type"].startswith("worker-")}
+        self.assertEqual(workers, {"worker-weak": ("gpt-6.2-sol", "low"),
+                                   "worker-strong": ("gpt-6.2-sol", "medium")})
+        for task in manifest["tasks"]:
+            task["reasoning"] = "high"
+        self.write_yaml(path, manifest)
+        _, result = self.aidf("prepare", execution_id, expected_code=1)
+        self.assertEqual(len([e for e in result["errors"] if "remove the worker reasoning" in e]), 2)
+
+    def test_standalone_worker_change_uses_target_profile_and_audits_escalation(self):
+        execution_id, package = self.standalone()
+        spec = package / "task.md"
+        text = spec.read_text()
+        self.assertNotIn("\nreasoning:", text)
+        spec.write_text(text.replace("worker: worker-strong", "worker: worker-weak"))
+        self.aidf("prepare", execution_id)
+        self.aidf("package", execution_id, "start")
+        _, first = self.aidf("task", execution_id, "start")
+        self.assertEqual(first["spawn"]["reasoning_effort"], "low")
+        self.aidf("task", execution_id, "escalate", "--worker", "worker-strong", "--reason", "Complexity")
+        _, handover = self.aidf("task", execution_id, "escalate", "--worker", "worker-strong",
+                                "--reasoning", "high", "--reason", "Repeated capability failure")
+        self.assertEqual(handover["previous"]["reasoning"], "medium")
+        self.assertEqual(handover["spawn"]["reasoning_effort"], "high")
+        state = json.loads((package / "execution/state.json").read_text())
+        self.assertEqual(state["history"][-1]["reason"], "Repeated capability failure")
+
     def revise(self, manifest_path, *, approval=True):
         manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
         manifest["source"]["plan_revision"] = "2"

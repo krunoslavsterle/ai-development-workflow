@@ -30,7 +30,6 @@ defaults:
 workstreams:                           # tasks sharing technical context reuse one worker session
   core:
     worker: {{WORKER}}
-    reasoning: {{REASONING}}
 
 # integration:                         # optional package-level gates
 #   validation_profile: integration
@@ -48,7 +47,7 @@ tasks:
     required_context:
       - context/shared.md
     optional_context: []
-    # Task-level overrides (optional): worker, reasoning, reviewer, reviewer_reasoning,
+    # Task-level overrides (optional): worker, reviewer, reviewer_reasoning,
     # review_policy, review_batch, validation_profile, max_fix_attempts,
     # scope (expected path globs), source_ref (external task id).
     # Project sources may be referenced as "project:<relative path>".

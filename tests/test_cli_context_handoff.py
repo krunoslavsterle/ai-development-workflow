@@ -14,7 +14,7 @@ class ContextHandoffTests(InstalledCliTestCase):
         self.write_yaml(config_path, config)
         _, created = self.aidf("init", "increment", "INC-DEFAULTS")
         manifest = yaml.safe_load((self.project / created["package"] / "manifest.yaml").read_text())
-        self.assertEqual(manifest["workstreams"]["core"], {"worker": "worker-weak", "reasoning": "low"})
+        self.assertEqual(manifest["workstreams"]["core"], {"worker": "worker-weak"})
         self.assertEqual(manifest["defaults"]["max_fix_attempts"], 1)
         self.assertEqual(manifest["defaults"]["review_policy"], "strict")
 

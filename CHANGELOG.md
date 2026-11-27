@@ -2,6 +2,11 @@
 
 All notable changes are documented here. The project follows semantic versioning.
 
+## [1.3.0] - 2026-11-27
+
+- New projects map worker-weak and worker-strong to fixed initial assignments. Increment and standalone plans select the worker by name. Conflicting planned effort is rejected for fixed profiles.
+- Execution escalation records its reason and can select the configured higher effort. Existing projects retain their legacy profile mappings on update.
+
 ## [1.2.0] - 2026-11-27
 
 - Planning inspects effective assignments and final validation commands in the execution checkout with `aidf validate <id> --draft` before requesting approval.

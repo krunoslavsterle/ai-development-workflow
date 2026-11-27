@@ -9,7 +9,6 @@ plan_revision: "1"
 approval_ref: null
 source_ref: null
 worker: worker-weak
-reasoning: medium
 reviewer: reviewer
 review_policy: full
 validation_profile: default

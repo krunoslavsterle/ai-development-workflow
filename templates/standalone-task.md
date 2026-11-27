@@ -9,7 +9,6 @@ plan_revision: "1"
 approval_ref: null              # required only if workflow.standalone_requires_approval is true
 source_ref: null                # optional external task/issue id
 worker: {{WORKER}}
-reasoning: {{REASONING}}
 reviewer: reviewer
 review_policy: {{REVIEW_POLICY}}
 validation_profile: {{VALIDATION_PROFILE}}

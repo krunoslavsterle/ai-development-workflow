@@ -15,7 +15,7 @@ from .common import (
     REASONING_LEVELS, TASK_ID_RE, AidfError, as_list, ensure_id, is_safe_relative,
     load_yaml_file, safe_join, split_front_matter,
 )
-from .config import REVIEW_POLICIES, agent_role, is_reviewer, is_worker
+from .config import REVIEW_POLICIES, agent_role, is_reviewer, is_worker, model_profile
 
 MANIFEST_SCHEMA_VERSION = 1
 PROJECT_PREFIX = "project:"
@@ -287,6 +287,9 @@ def validate_manifest(root: Path, cfg: dict, pkg: Path, mode: str, *, check_git:
         for task in tasks:
             resolved[task["id"]] = resolve_task(cfg, manifest, task)
         for task_id, rt in resolved.items():
+            fixed = model_profile(cfg, rt["worker"])["plan_reasoning"]
+            if fixed and rt["reasoning"] != fixed:
+                errors.append(f"tasks.{task_id}: {rt['worker']} plans at {fixed}; remove the worker reasoning override")
             if rt["review_policy"] == "none" and cfg["workflow"]["require_independent_review"]:
                 errors.append(f"tasks.{task_id}.review_policy: 'none' is not allowed while "
                               "workflow.require_independent_review is true")
@@ -382,7 +385,7 @@ def resolve_task(cfg: dict, manifest: dict, task: dict) -> dict:
         "worker": worker,
         "worker_role": agent_role(cfg, worker),
         "worker_skill": ext.get("skill"),
-        "reasoning": pick("reasoning", models["default_reasoning"], ext),
+        "reasoning": pick("reasoning", model_profile(cfg, worker)["plan_reasoning"] or models["default_reasoning"], ext),
         "reviewer": reviewer,
         "reviewer_reasoning": reviewer_reasoning,
         "review_policy": review_policy,

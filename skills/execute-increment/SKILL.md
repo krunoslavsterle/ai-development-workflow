@@ -22,7 +22,7 @@ Use the supported runtime parameters for the brief's role, model, reasoning and 
 
 For a lost worker, close its registration with `aidf session <id> --close <session-id>` and request a replacement via `aidf checkpoint <id> <task>`. For a lost reviewer, resubmit and start a replacement round. See `.ai-framework/docs/SESSION_MANAGEMENT.md` for runtime differences.
 
-Return implementation defects to the worker. Clarify misunderstood requirements. Escalate capability failures with `aidf task <id> <task> escalate --worker <role>`. Route missing or contradictory contracts to the planner or user. Send disputed findings to the reviewer via `dispute --findings <ids>`. Resolve environment blockers before retrying. Honor the fix budget and `stop_recommended`.
+Return implementation defects to the worker. Clarify misunderstood requirements. Escalate capability failures with `aidf task <id> <task> escalate --worker <role> --reason "<observed capability gap>"`. A profile change selects its initial reasoning. Pass `--reasoning` explicitly for the configured higher escalation level. Route missing or contradictory contracts to the planner or user. Send disputed findings to the reviewer via `dispute --findings <ids>`. Resolve environment blockers before retrying. Honor the fix budget and `stop_recommended`.
 
 ## Package actions
 
