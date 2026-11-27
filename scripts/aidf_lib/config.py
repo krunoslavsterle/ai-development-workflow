@@ -14,7 +14,6 @@ CONFIG_REL = ".ai-framework/project.yaml"
 
 BUILTIN_AGENTS = {
     "planner": "planner",
-    "orchestrator": "orchestrator",
     "worker-weak": "worker",
     "worker-strong": "worker",
     "reviewer": "reviewer",
@@ -293,7 +292,7 @@ def validate_config(raw: Any) -> tuple[dict, list[str], list[str]]:
         if not isinstance(name, str) or not NAME_RE.match(name):
             errors.append(f"{where}: invalid agent name (lowercase letters, digits, '-')")
             continue
-        if name in BUILTIN_AGENTS:
+        if name == "orchestrator" or name in BUILTIN_AGENTS:
             errors.append(f"{where}: name collides with a framework agent")
             continue
         ext = ext or {}
@@ -334,6 +333,9 @@ def validate_config(raw: Any) -> tuple[dict, list[str], list[str]]:
     if not isinstance(model_profiles, dict):
         errors.append("models.profiles: must be a mapping")
     else:
+        if "orchestrator" in model_profiles:
+            model_profiles.pop("orchestrator")
+            warnings.append("models.profiles.orchestrator is obsolete; configure the main session in .codex/config.toml")
         for agent, profile in model_profiles.items():
             if agent_role(cfg, agent) is None:
                 errors.append(f"models.profiles.{agent}: unknown agent")

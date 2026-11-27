@@ -34,7 +34,7 @@ The installer selects the highest stable `vMAJOR.MINOR.PATCH` tag on `origin`. B
 Result (commit these files in your project):
 
 ```text
-.codex/agents/{planner,orchestrator,worker-weak,worker-strong,reviewer}.toml   # managed
+.codex/agents/{planner,worker-weak,worker-strong,reviewer}.toml   # managed
 .agents/skills/{plan-increment,execute-increment,execute-standalone,implement-task,
                 review-task,close-increment,close-standalone}/SKILL.md        # managed
 .ai-framework/{VERSION,managed-files.json,templates/,schemas/,scripts/,docs/}  # managed

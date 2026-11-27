@@ -14,7 +14,7 @@ import sys
 
 from . import framework_version, gitops
 from .common import AidfError, dump, load_yaml_file
-from .config import CONFIG_REL, check_config_files, find_project_root, validate_config
+from .config import BUILTIN_AGENTS, CONFIG_REL, check_config_files, find_project_root, validate_config
 from .packages import (
     Ctx, cleanup, closeout, init_increment, init_standalone, locate, make_ctx, new_id, package_event,
     prepare, status_summary, sync_event, validate_package,
@@ -205,7 +205,7 @@ def _doctor(args) -> dict:
         add("git repository", True)
     except AidfError as exc:
         add("git repository", False, exc.message)
-    for agent in ("planner", "orchestrator", "worker-weak", "worker-strong", "reviewer"):
+    for agent in BUILTIN_AGENTS:
         if not (root / ".codex" / "agents" / f"{agent}.toml").is_file():
             add(f"agent {agent}", False, "missing .codex/agents file")
     skills = ("plan-increment", "execute-increment", "execute-standalone", "implement-task", "review-task",
@@ -312,6 +312,8 @@ def dispatch(args) -> dict:
     if cmd == "model":
         from .config import agent_role
         if agent_role(ctx.cfg, args.agent) is None:
+            if args.agent == "orchestrator":
+                raise AidfError("The main session orchestrates. Set model and model_reasoning_effort in .codex/config.toml.")
             raise AidfError(f"unknown agent: {args.agent}")
         reasoning = args.reasoning or ctx.cfg["models"]["default_reasoning"]
         return {"ok": True, **spawn_parameters(ctx, args.agent, reasoning)}

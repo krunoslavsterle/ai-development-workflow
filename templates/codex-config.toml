@@ -6,8 +6,7 @@
 # Concurrent subagent threads. The framework runs one writer per working tree, so a
 # worker plus a reviewer at a time is enough.
 max_threads = 4
-# Main session (planner/orchestrator) -> workers/reviewers. Raise to 2 only if you spawn
-# the orchestrator itself as a subagent (multi-agent v1).
+# The main session delegates directly to the planner, workers and reviewers.
 max_depth = 1
 # Optional runtime-wide defaults for spawned agents; per-agent mapping belongs in
 # .ai-framework/project.yaml (models.profiles), which the orchestrator passes at spawn time.

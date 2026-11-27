@@ -2,6 +2,10 @@
 
 All notable changes are documented here. The project follows semantic versioning.
 
+## [1.1.1] - 2026-11-27
+
+- Orchestration runs in the main session through the planning and execution skills. Updates remove the obsolete managed agent and accept legacy project profiles with a migration warning.
+
 ## [1.1.0] - 2026-11-27
 
 - The main session coordinates planning and execution. A dedicated planner drafts the package and handles targeted revisions in the same session when possible.
