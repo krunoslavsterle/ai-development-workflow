@@ -2,11 +2,19 @@
 
 import json
 import subprocess
+import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from unittest.mock import patch
 
 import yaml
 
 from cli_fixture import InstalledCliTestCase
+from test_cli_review_artifact import attempt_record, candidate_fixture, git, worktree
+from scripts.aidf_lib import review, validation
+from scripts.aidf_lib.common import AidfError
+from scripts.aidf_lib.state import evidence_gate, load_state, mutate
 
 
 class ValidationEvidenceTests(InstalledCliTestCase):
@@ -156,3 +164,127 @@ class ValidationEvidenceTests(InstalledCliTestCase):
         self.aidf("run-validation", execution_id)
         self.assertEqual(self.aidf("next", execution_id)[1]["next"]["action"], "complete")
         self.aidf("task", execution_id, "complete")
+
+
+    def test_bound_validation_records_checkout_report_and_refuses_stale_evidence(self):
+        exclude = self.project / git(self, self.project, "rev-parse", "--git-path", "info/exclude")
+        exclude.parent.mkdir(exist_ok=True)
+        with exclude.open("a", encoding="utf-8") as handle:
+            handle.write("\n.agent-work/\n")
+
+        def configure():
+            def profiles(config):
+                config["integration_profile"] = "integration"
+                config["profiles"]["integration"] = {"steps": [{
+                    "name": "integration-test", "owner": "orchestrator",
+                    "run": [sys.executable, "-c",
+                            "import os; from pathlib import Path; "
+                            "assert Path.cwd() == Path(os.environ['AIDF_PROJECT_ROOT']); "
+                            "assert (Path.cwd() / 'src/c.txt').is_file(); "
+                            "p = Path('.agent-work/latest.xml'); "
+                            "p.parent.mkdir(exist_ok=True); "
+                            "p.write_text('<testsuite><testcase name=\"fixture\"/></testsuite>')"],
+                    "report": {"format": "junit", "path": ".agent-work/latest.xml"},
+                }]}
+            self.configure(profiles)
+
+        ctx, execution_id, pkg, checkout = candidate_fixture(self, configure=configure)
+        target = load_state(pkg)["integration"]["commit"]
+        common = dict(profile=None, steps=None, owner=None, keep_going=False, timeout=None)
+        with self.assertRaisesRegex(AidfError, "passing evidence"):
+            review.integration_review(ctx, execution_id, "start", {})
+        with self.assertRaisesRegex(AidfError, "not the current"):
+            validation.run_validation(ctx, execution_id, None, integration=True, candidate=self.base_commit, **common)
+        accepted = validation.run_validation(ctx, execution_id, None, integration=True, candidate=target, **common)
+        self.assertTrue(accepted["ok"], accepted)
+        integrated_step = accepted["steps"][0]
+        self.assertEqual((integrated_step["tests_total"], integrated_step["tests_failed"],
+                          integrated_step["tests_skipped"]), (1, 0, 0))
+        self.assertTrue((pkg / integrated_step["log_ref"]).is_file())
+        self.assertFalse((self.project / ".agent-work/latest.xml").exists())
+
+        actual_run = validation.run_step
+
+        def move_after_run(*args, **kwargs):
+            result = actual_run(*args, **kwargs)
+            git(self, checkout, "commit", "--quiet", "--allow-empty", "-m", "Move target without altering tree")
+            return result
+
+        with patch.object(validation, "run_step", side_effect=move_after_run):
+            stale = validation.run_validation(ctx, execution_id, None, integration=True, candidate=target, **common)
+        self.assertEqual(stale["status"], "stale")
+        self.assertTrue((pkg / stale["steps"][0]["log_ref"]).is_file())
+        state = load_state(pkg)
+        evidence = state["integration"]["evidence"][-1]
+        self.assertEqual((evidence["commit"], evidence["plan_revision"], evidence["status"]),
+                         (target, state["plan_revision"], "interrupted"))
+        self.assertEqual(evidence["observed_status"], "passed")
+        step = ctx.cfg["validation"]["profiles"]["integration"]["steps"][0]
+        self.assertTrue(evidence_gate(state["integration"], "integration", [step], evidence["snapshot"],
+                                      plan_revision=state["plan_revision"], commit=target))
+        with self.assertRaisesRegex(AidfError, "no longer matches"):
+            review.integration_review(ctx, execution_id, "start", {})
+
+    def test_worker_validation_is_bound_to_reserved_checkout_and_attempt(self):
+        ctx, execution_id, pkg, _ = candidate_fixture(self)
+        base = load_state(pkg)["integration"]["commit"]
+        checkout, branch = worktree(self, "worker-A", base)
+        with mutate(pkg) as state:
+            task = state["tasks"]["A"]
+            task["attempt_history"].append(attempt_record(state, "A", 2, checkout=checkout, branch=branch,
+                                                           base=base, worker=None, phase="running"))
+            task.update(phase="running", current_attempt=2)
+        common = dict(profile=None, steps=["build"], owner=None, integration=False, keep_going=False, timeout=None)
+        with self.assertRaisesRegex(AidfError, "not the current"):
+            validation.run_validation(ctx, execution_id, "A", attempt=1, **common)
+        actual = validation.run_step
+
+        def inspect_cwd(*args, **kwargs):
+            self.assertEqual(kwargs["checkout"], checkout)
+            return actual(*args, **kwargs)
+
+        with patch.object(validation, "run_step", side_effect=inspect_cwd):
+            result = validation.run_validation(ctx, execution_id, "A", attempt=2, **common)
+        self.assertTrue(result["ok"], result)
+        task = load_state(pkg)["tasks"]["A"]
+        self.assertEqual((task["evidence"][-1]["attempt_id"], task["evidence"][-1]["commit"]), (2, base))
+        self.assertEqual(task["attempt_history"][1]["evidence_refs"], [result["steps"][0]["log_ref"]])
+
+    def test_bound_step_cannot_pass_using_stale_or_incomplete_junit_reports(self):
+        self.project.joinpath("report.xml").write_text("<testsuite><testcase name='previous'/></testsuite>")
+        ctx = validation.make_ctx(self.project)
+        step = {"name": "test", "owner": "worker", "timeout_seconds": 1, "run": ["true"],
+                "report": {"format": "junit", "path": "report.xml"}}
+        log = self.project.parent / "evidence.log"
+        stale = validation.run_step(ctx, step, log, {}, None, checkout=self.project)
+        self.assertEqual(stale["status"], "failed")
+        self.assertIn("fresh report not found", stale["warnings"][0])
+        for outcome in ("skipped", "failure"):
+            with self.subTest(outcome=outcome):
+                report = f"<testsuite><testcase name='fixture'><{outcome}/></testcase></testsuite>"
+                run = [sys.executable, "-c", f"from pathlib import Path; Path('report.xml').write_text({report!r})"]
+                result = validation.run_step(ctx, {**step, "run": run}, log, {}, None, checkout=self.project)
+                self.assertEqual(result["status"], "failed")
+                key = "tests_skipped" if outcome == "skipped" else "tests_failed"
+                self.assertEqual(result[key], 1)
+        timeout = validation.run_step(ctx, {**step, "run": ["sleep", "2"]}, log, {}, 1, checkout=self.project)
+        self.assertEqual(timeout["status"], "timeout")
+
+
+    def test_physical_resource_guard_coordinates_independent_checkouts(self):
+        waiting, acquired = Event(), Event()
+
+        def validate_in_second_checkout():
+            waiting.set()
+            with validation._resource_guard("fixture-editor:local"):
+                acquired.set()
+
+        with patch.object(validation.Path, "home", return_value=self.project.parent), ThreadPoolExecutor() as pool:
+            with validation._resource_guard("fixture-editor:local"):
+                delayed = pool.submit(validate_in_second_checkout)
+                self.assertTrue(waiting.wait(2))
+                self.assertFalse(acquired.wait(0.1))
+                with validation._resource_guard("fixture-editor:other"):
+                    self.assertFalse(acquired.is_set())
+            delayed.result(timeout=2)
+            self.assertTrue(acquired.is_set())

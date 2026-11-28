@@ -1,19 +1,24 @@
 ---
 name: review-task
-description: Independently review an AIDF task, batch or integration snapshot and record the verdict.
+description: Independently review an AIDF increment candidate or Standalone snapshot and record the verdict.
 ---
 
 # Review task
 
-Use the brief's `diff_command`, scope and snapshot. If the working tree has moved, report it for resubmission. Read additional code only when needed to verify a contract, caller or finding.
+Read the review brief and use its worktree, diff command and exact target. Report changes to the target or checkout to the orchestrator.
 
-- **Full** — review the specification and listed `required_context`. Check acceptance criteria, contracts, errors, regressions and required tests. For `strict`, also check lifecycle, concurrency, recovery, compatibility and affected callers.
-- **Delta** — start with the delta diff and previous blocking or disputed findings. Resolve, justify or withdraw those findings and check for regressions. Expand only when there is a concrete reason, and record it.
-- **Batch** — apply each task's brief. Write one review and name the affected task for each finding.
-- **Integration** — check cross-task contracts in the plan and focus files.
+## Increment
 
-Use `.ai-framework/scripts/aidf` for evidence. Run validation only for listed `reviewer_validation_steps` via `aidf run-validation <exec> <task> --step <name>`.
+Review the integrated candidate for requirements, cross-task contracts, error paths, regressions and required checks. Begin a delta with the last reviewed commit and every open blocker. Expand the range when a wider contract changed and tell the orchestrator why.
 
-Write `review_ref` with `.ai-framework/templates/review-result.md`. Copy `review_metadata` into the front matter and set `verdict` and `blocking_finding_ids`. FAIL requires at least one blocking finding. Preserve unresolved IDs and use `<review_id>-Fnn` for new ones. For each blocker give the location, violated contract, consequence and required outcome. Record preferences and speculative issues separately.
+The orchestrator registers the independent session for the round. Use the registered brief and copy its `review_metadata` into the artifact front matter. Set `verdict` to `APPROVED` or `BLOCKED` and provide `findings` and `resolutions`. Use the Increment example in `.ai-framework/templates/review-result.md`.
 
-After writing, return the status, `review_ref`, reviewed snapshot and blocking IDs. If you cannot write the file, return the complete Markdown document with its front matter for the orchestrator to save verbatim.
+Assign every finding to a task. Include its location, reproducible scenario, concrete consequence and required outcome. Give each new finding an ID of the form `<review_id>-Fnn` and preserve IDs for open blockers. A critical or major finding requires `BLOCKED`. Minor findings can accompany `APPROVED`. For each previous blocker omitted from the list or downgraded to minor, explain how the fix resolves it or why it no longer blocks.
+
+Run only planned reviewer-owned validation, on the assigned candidate. Report the exact review ID, artifact, target commit and tree, and blocker IDs to the orchestrator.
+
+## Standalone
+
+Review the submitted snapshot and task specification against the acceptance criteria and required context. For a delta, address earlier blocking or disputed findings. Copy the round's metadata and set `verdict` to `PASS` or `FAIL`. Provide `blocking_finding_ids` with each blocking ID for `FAIL`.
+
+Write only to `review_ref`. If the artifact cannot be written, return the complete Markdown document with its front matter for the orchestrator to save verbatim.

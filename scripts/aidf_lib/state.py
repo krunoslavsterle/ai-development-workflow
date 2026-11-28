@@ -391,7 +391,8 @@ def invalidate_package_completion(state: dict, *, keep_snapshot: bool = False) -
     state["acceptance"].update(ref=None, manual_checks=[], at=None, snapshot=None,
                                review_id=None, commit=None, tree=None, plan_revision=None, evidence_refs=[])
     integration = state["integration"]
-    integration.update(evidence=[], outstanding_findings=[])
+    if state["mode"] != "increment":
+        integration.update(evidence=[], outstanding_findings=[])
     for review in integration["reviews"]:
         if review["verdict"] is None:
             review.update(verdict="ABORTED", finished_at=now_iso())
@@ -413,7 +414,12 @@ def has_validation_finding(holder: dict, step: dict) -> bool:
             and f"V-{step['name']}" in holder["outstanding_findings"])
 
 
-def missing_validation(holder: dict, profile: str | None, steps: list[dict], snapshot: str) -> list[dict]:
+def missing_validation(holder: dict, profile: str | None, steps: list[dict], snapshot: str, *,
+                       plan_revision: str | None = None, commit: str | None = None,
+                       attempt_id: int | None = None) -> list[dict]:
+    identity = {key: value for key, value in (
+        ("plan_revision", plan_revision), ("commit", commit), ("attempt_id", attempt_id),
+    ) if value is not None}
     missing = []
     for step in steps:
         if not step.get("required", True) and not has_validation_finding(holder, step):
@@ -421,18 +427,28 @@ def missing_validation(holder: dict, profile: str | None, steps: list[dict], sna
         step_sha = validation_step_sha(step)
         latest = next((entry for entry in reversed(holder["evidence"])
                        if entry.get("profile") == profile and entry["step"] == step["name"]
-                       and entry.get("step_sha256") == step_sha and entry.get("snapshot") == snapshot), None)
-        if latest is None or latest["status"] != "passed":
-            missing.append({"name": step["name"], "owner": step["owner"],
-                            "latest": latest["status"] if latest else "not_executed"})
+                       and entry.get("step_sha256") == step_sha and entry.get("snapshot") == snapshot
+                       and all(entry.get(key) == value for key, value in identity.items())), None)
+        status = latest["status"] if latest else "not_executed"
+        if identity and status == "passed" and (
+            type(latest.get("exit_code")) is not int or latest["exit_code"] != 0
+            or latest.get("tests_failed") not in (None, 0) or latest.get("tests_skipped") not in (None, 0)
+            or latest.get("tests_total") == 0
+        ):
+            status = "incomplete"
+        if status != "passed":
+            missing.append({"name": step["name"], "owner": step["owner"], "latest": status})
     return missing
 
 
-def evidence_gate(holder: dict, profile: str | None, steps: list[dict], snapshot: str) -> list[str]:
+def evidence_gate(holder: dict, profile: str | None, steps: list[dict], snapshot: str, *,
+                  plan_revision: str | None = None, commit: str | None = None,
+                  attempt_id: int | None = None) -> list[str]:
     return [
         f"validation step '{step['name']}' has no passing evidence at snapshot {snapshot[:12]} "
         f"(profile: {profile}, latest: {step['latest']})"
-        for step in missing_validation(holder, profile, steps, snapshot)
+        for step in missing_validation(holder, profile, steps, snapshot,
+                                       plan_revision=plan_revision, commit=commit, attempt_id=attempt_id)
     ]
 
 

@@ -44,3 +44,21 @@ class EvidenceGateTests(unittest.TestCase):
 
         legacy = {key: evidence[key] for key in ("step", "snapshot", "status")}
         self.assertTrue(evidence_gate({"evidence": [legacy]}, "default", [step], snapshot))
+
+
+    def test_candidate_evidence_requires_exact_identity_and_complete_success(self):
+        step = {"name": "test", "run": ["runner"], "owner": "worker", "timeout_seconds": 30}
+        evidence = {"profile": "default", "step": "test", "step_sha256": validation_step_sha(step),
+                    "snapshot": "same-tree", "plan_revision": "2", "attempt_id": 2, "commit": "candidate",
+                    "status": "passed", "exit_code": 0, "tests_total": 10, "tests_failed": 0, "tests_skipped": 0}
+        identity = {"plan_revision": "2", "attempt_id": 2, "commit": "candidate"}
+
+        def gate(entry):
+            return evidence_gate({"evidence": [entry]}, "default", [step], "same-tree", **identity)
+
+        self.assertEqual(gate(evidence), [])
+        for key, value in (("plan_revision", "1"), ("attempt_id", 1), ("commit", "earlier-with-same-tree"),
+                           ("status", "timeout"), ("exit_code", 1), ("tests_failed", 1), ("tests_skipped", 1),
+                           ("tests_total", 0)):
+            with self.subTest(key=key):
+                self.assertTrue(gate({**evidence, key: value}))

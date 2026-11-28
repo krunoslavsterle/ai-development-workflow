@@ -3,7 +3,17 @@
 Contracts for independent review and failure handling. Procedures: `review-task` skill
 (reviewer) and `execute-increment` skill (orchestrator).
 
-## Task phases
+## Increment candidate review
+
+After task integration, run package validation for the exact integration commit, then open the independent review with `aidf integration <exec> start`. A configured `integration.review.early_gate` records the critical contract or mandatory project gate that warrants a preliminary review. Final acceptance requires review of the fully integrated candidate.
+
+The review reservation uses a project slot. The orchestrator registers the independent reviewer against the round and candidate. Previous worker and fix sessions for every task in the package are ineligible.
+
+The returned brief identifies the integration checkout, approved baseline, target commit and tree, artifact path and diff. The reviewer copies the registered brief metadata to the artifact and records `APPROVED` or `BLOCKED`. The orchestrator records the matching decision through `aidf integration <exec> pass` or `fail`.
+
+Major and critical findings carry a stable ID and owning task, location, scenario, consequence and expected outcome. Planned check names and evidence references can be included. Blockers put their owners into `fix-needed` while retaining the earlier attempt and its integration commit. The delta review compares the last reviewed commit to the new candidate after the fixes are integrated. Each removed or downgraded blocker requires an explanation in `resolutions`. Minor findings may remain open. Repeated findings without new evidence are returned for escalation.
+
+## Standalone task phases
 
 ```text
 pending -> implementing -> awaiting_review -> reviewing -> validating -> completed
@@ -18,7 +28,7 @@ any active phase -> blocked -> (unblock) -> previous phase
 `validating`. `resubmit` rebinds a task whose working tree changed after submission.
 Transitions are only possible through `aidf task <exec> [<task>] <event>`.
 
-## Review snapshots
+## Standalone review snapshots
 
 A snapshot is the Git tree object of the whole working tree (tracked changes, new files,
 deletions; ignored files excluded; `execution.snapshot_exclude` removed). It is created
@@ -28,7 +38,7 @@ Identical content gives an identical snapshot ID.
 - `start` records the task baseline snapshot. Changes made before the task (unrelated user
   work) are therefore not part of the task diff.
 - `submit` records the submitted snapshot and the files changed since the baseline;
-  changes outside the task `scope` globs are reported.
+  changes outside the optional task scope are reported.
 - `review-start` refuses to start if the working tree differs from the submitted snapshot,
   and returns `git diff <baseline> <submitted>`.
 - The reviewer copies `review_metadata` from the brief into the Markdown front
@@ -82,9 +92,6 @@ Reviewers must not create new subjective requirements in later rounds.
 | `batch` | several small related tasks (same `review_batch`, same reviewer) reviewed together once all are submitted: `aidf task <exec> T04,T05 review-start` |
 | `full` | standard task review (default) |
 | `strict` | full review plus lifecycle/concurrency, failure/recovery, security input handling and compatibility; default reviewer reasoning `high` |
-
-Integration review (optional, planned in `manifest.yaml` `integration.review`) runs after
-all tasks complete and checks cross-task contracts only: `aidf integration <exec> start|pass|fail`.
 
 ## Retry and escalation
 
