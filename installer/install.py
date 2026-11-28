@@ -19,7 +19,9 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -122,6 +124,8 @@ def load_manifest(target: Path) -> dict | None:
         raise InstallError(f"unreadable managed-files manifest: {exc}") from exc
     if not isinstance(data, dict) or data.get("manifest_schema_version") != MANIFEST_SCHEMA_VERSION:
         raise InstallError("unsupported managed-files manifest schema version")
+    if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", str(data.get("source_revision", ""))):
+        raise InstallError("managed-files manifest has an invalid source revision")
     files = data.get("files")
     if not isinstance(files, dict):
         raise InstallError("managed-files manifest has no file list")
@@ -137,26 +141,54 @@ def load_manifest(target: Path) -> dict | None:
 
 def unfinished_packages(target: Path) -> list[str]:
     exec_dir = ".agent-work"
-    config = target / ".ai-framework" / "project.yaml"
-    if config.is_file():
+    config = check_dest(target, ".ai-framework/project.yaml")
+    if config.exists():
         try:
-            import yaml  # optional; default directory is used without PyYAML
-            data = yaml.safe_load(config.read_text(encoding="utf-8")) or {}
-            exec_dir = str((data.get("execution") or {}).get("directory") or exec_dir).rstrip("/")
-        except Exception:  # noqa: BLE001 - configuration problems are reported by aidf, not here
-            pass
+            import yaml
+        except ImportError as exc:
+            raise InstallError(f"PyYAML is required to read the execution directory in {config}") from exc
+        if not config.is_file():
+            raise InstallError(f"expected a configuration file at {config}")
+        try:
+            data = yaml.safe_load(config.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, yaml.YAMLError) as exc:
+            raise InstallError(f"cannot read the execution directory from {config}: {exc}") from exc
+        if not isinstance(data, dict) or not isinstance(data.get("execution", {}), dict):
+            raise InstallError(f"invalid execution configuration in {config}")
+        configured = data.get("execution", {}).get("directory", exec_dir)
+        if not isinstance(configured, str) or not safe_rel(configured.rstrip("/")):
+            raise InstallError(f"invalid execution.directory in {config}")
+        exec_dir = configured.rstrip("/")
+
     found = []
     for sub in ("increments", "standalone"):
-        base = target / exec_dir / sub
-        if not base.is_dir():
+        base = check_dest(target, f"{exec_dir}/{sub}")
+        try:
+            packages = sorted(base.iterdir())
+        except FileNotFoundError:
             continue
-        for state in sorted(base.glob("*/execution/state.json")):
+        except OSError as exc:
+            raise InstallError(f"cannot inspect execution packages in {base}: {exc}") from exc
+        for package in packages:
+            if not package.is_symlink() and not package.is_dir():
+                continue
+            rel = (package / "execution/state.json").relative_to(target).as_posix()
             try:
-                status = json.loads(state.read_text(encoding="utf-8")).get("status")
-            except (OSError, json.JSONDecodeError):
-                status = "unreadable"
+                state = check_dest(target, rel)
+                if not stat.S_ISREG(state.stat().st_mode):
+                    raise ValueError("state is not a regular file")
+                data = json.loads(state.read_text(encoding="utf-8"))
+                status = data.get("status") if isinstance(data, dict) else None
+                if not isinstance(status, str) or not status:
+                    raise ValueError("state has no status")
+            except FileNotFoundError:
+                found.append(f"{package} (draft; missing {rel})")
+                continue
+            except (InstallError, OSError, ValueError) as exc:
+                found.append(f"{target / rel} (unreadable: {exc})")
+                continue
             if status != "completed":
-                found.append(f"{state.parent.parent.name} ({status})")
+                found.append(f"{state} ({status})")
     return found
 
 
@@ -180,15 +212,15 @@ def plan(target: Path, files: dict, old: dict | None) -> tuple[list[dict], list[
             conflicts.append(f"{rel}: exists and is not a regular file")
             continue
         current = file_hash(dest)
-        if current == info["sha256"]:
+        if not recorded:
+            conflicts.append(f"{rel}: exists but is not framework-managed (project-owned file conflict)")
+        elif current != recorded["sha256"]:
+            conflicts.append(f"{rel}: managed file was modified locally")
+        elif current == info["sha256"]:
             mode_ok = (os.stat(dest).st_mode & 0o777) == int(info["mode"], 8)
             ops.append({"action": "unchanged" if mode_ok else "chmod", "path": rel})
-        elif recorded and current == recorded["sha256"]:
-            ops.append({"action": "update", "path": rel})
-        elif recorded:
-            conflicts.append(f"{rel}: managed file was modified locally")
         else:
-            conflicts.append(f"{rel}: exists but is not framework-managed (project-owned file conflict)")
+            ops.append({"action": "update", "path": rel})
     for rel, recorded in sorted(old_files.items()):
         if rel in files:
             continue
@@ -316,7 +348,7 @@ def run(args: argparse.Namespace) -> int:
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?", version):
         raise InstallError(f"invalid VERSION in revision: {version!r}")
 
-    txn = target / TXN_REL
+    txn = check_dest(target, TXN_REL)
     if txn.exists():
         if args.dry_run:
             raise InstallError("an interrupted installation transaction exists; run without --dry-run to roll it back")
@@ -329,11 +361,19 @@ def run(args: argparse.Namespace) -> int:
                            "already installed; use update.sh to change versions")
     if args.mode == "update" and not old:
         raise InstallError("framework is not installed in the target (no managed-files manifest); use install.sh")
+    current_pin = f"Continue with installed pin {old['source_revision']} and its matching project.yaml." if old else None
     if old and old.get("source_revision") != args.revision:
-        unfinished = unfinished_packages(target)
+        try:
+            unfinished = unfinished_packages(target)
+        except InstallError as exc:
+            raise InstallError(f"{exc}\n{current_pin}") from exc
         if unfinished:
-            raise InstallError("unfinished execution packages exist; finish, close out or abandon them before "
-                               "changing the framework version: " + ", ".join(unfinished))
+            cli = shlex.quote(str(target / ".ai-framework/scripts/aidf"))
+            raise InstallError(
+                "unfinished execution packages exist:\n  " + "\n  ".join(unfinished)
+                + f"\n{current_pin}\nUse {cli} --root {shlex.quote(str(target))} to finish and close out "
+                "the work or explicitly abandon it before changing pins. Recover unreadable state from a backup."
+            )
 
     files = collect_source(source)
     ops, conflicts = plan(target, files, old)
@@ -363,6 +403,8 @@ def run(args: argparse.Namespace) -> int:
             print(f"  - {item}")
         print("resolve: restore modified managed files (e.g. `git restore <path>`), move customizations into "
               "project-owned extensions, or rename project files that collide with framework paths")
+        if current_pin:
+            print(current_pin)
         return 1
     if args.dry_run:
         print("dry-run: no files were changed")

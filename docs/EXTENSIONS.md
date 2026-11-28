@@ -35,6 +35,12 @@ agents:
 
 ## Using extensions
 
+The managed Ponytail core lives at `.agents/skills/ponytail/SKILL.md`. Workers
+read it in full in the assigned checkout and load the project skills and context
+references assigned in their brief. Commit project skills and their references
+before setting the approved baseline so AIDF can pin each assigned skill file
+by its Git blob. Use a distinct directory name for a project skill.
+
 The planner assigns them like framework agents:
 
 ```yaml
@@ -62,3 +68,16 @@ Extension agents follow the same contracts as framework agents:
 
 Put technology-specific rules in the extension skill or project documents, not in framework
 files. Keep extension instructions short; they are loaded per task.
+
+## Ponytail provenance
+
+Reviewed on 2026-11-28 at commit
+[`ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10`](https://github.com/DietrichGebert/ponytail/tree/ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10).
+
+| Upstream path | Framework path | Installed path |
+|---|---|---|
+| `skills/ponytail/SKILL.md` | `skills/ponytail/SKILL.md` | `.agents/skills/ponytail/SKILL.md` |
+| `LICENSE` | `skills/ponytail/LICENSE` | `.agents/skills/ponytail/LICENSE` |
+
+The skill is self-contained. AIDF distributes these two files from its pinned
+Git revision and records their hashes and modes in the managed-files manifest.

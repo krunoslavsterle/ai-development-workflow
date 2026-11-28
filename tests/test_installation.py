@@ -3,13 +3,31 @@
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import stat
 import tempfile
+from unittest.mock import patch
 
-from cli_fixture import InstalledCliTestCase, checked, commit_repository, diagnostics, run
+import yaml
+
+from cli_fixture import (
+    SOURCE_ROOT, InstalledCliTestCase, checked, commit_repository, diagnostics, init_repository, run,
+)
 
 
 MANIFEST = ".ai-framework/managed-files.json"
+CONFIG = ".ai-framework/project.yaml"
+V1_RELEASE = "b8067e9f770e8183a6d247db5d4747b352fe71a8"
+PONYTAIL = ".agents/skills/ponytail/"
+
+
+def project_snapshot(target):
+    return {
+        path.relative_to(target).as_posix(): (hashlib.sha256(path.read_bytes()).hexdigest(),
+                                             stat.S_IMODE(path.stat().st_mode))
+        for path in target.rglob("*")
+        if ".git" not in path.relative_to(target).parts and path.is_file()
+    }
 
 
 class InstallationTests(InstalledCliTestCase):
@@ -88,14 +106,166 @@ class InstallationTests(InstalledCliTestCase):
         self.assertFalse((self.project / ".ai-framework/docs/fixture-release.md").exists())
 
     def test_prepared_package_refuses_update_without_partial_writes(self):
-        execution_id, _ = self.standalone()
+        config_path = self.project / CONFIG
+        config = yaml.safe_load(config_path.read_bytes())
+        config["execution"]["directory"] = "local/work/"
+        self.write_yaml(config_path, config)
+        execution_id, package = self.standalone()
         self.aidf("prepare", execution_id)
         before = self.installed_files()
         result = self.install_command("update.sh", self.update_revision, expected=1)
         self.assertIn("unfinished execution packages exist", result)
-        self.assertIn(execution_id, result)
+        self.assertIn(str(package / "execution/state.json"), result)
         self.assertEqual(self.installed_files(), before)
         self.assertFalse((self.project / ".ai-framework/docs/fixture-release.md").exists())
+
+    def test_committed_v1_v2_upgrade_and_rollback(self):
+        workspace = self.project.parent
+        candidate = checked(SOURCE_ROOT, self.env, "git", "rev-parse", "HEAD")
+        self.framework = workspace / "committed-framework"
+        init_repository(self.framework, self.env)
+        checked(self.framework, self.env, "git", "fetch", "--quiet", "--no-tags", str(SOURCE_ROOT), candidate)
+        checked(self.framework, self.env, "git", "checkout", "--quiet", "--detach", candidate)
+        version = (self.framework / "VERSION").read_text().strip()
+        self.assertTrue(version.startswith("2."), version)
+        self.project = workspace / "v1-project"
+        init_repository(self.project, self.env)
+        self.install_command("install.sh", V1_RELEASE)
+        old_manifest = self.assert_managed_manifest(V1_RELEASE, "1.3.0")
+        owned = {
+            ".codex/config.toml": "# Project-only settings\n",
+            "AGENTS.md": "# Project rules\n",
+            ".codex/agents/custom.toml": 'name = "custom"\n',
+            ".agents/skills/custom/SKILL.md": "---\nname: custom\ndescription: Project skill\n---\n",
+        }
+        for ref, contents in owned.items():
+            (self.project / ref).parent.mkdir(parents=True, exist_ok=True)
+            self.write_artifact(ref, contents)
+        self.write_artifact(".gitignore", ".env\n")
+        self.write_artifact(".env", "FIXTURE_TOKEN=fixture-only\n")
+        self.write_artifact("app.txt", "original\n")
+        config = yaml.safe_load((self.project / CONFIG).read_bytes())
+        config["workflow"].update(default_review_policy="none", require_independent_review=False)
+        config["validation"]["profiles"]["default"]["steps"] = [
+            {"name": "check", "run": ["true"], "owner": "worker"},
+        ]
+        self.write_yaml(self.project / CONFIG, config)
+        compatible_project = commit_repository(self.project, self.env, "Save v1 framework and matching config")
+        self.aidf("config", "validate")
+        owned_paths = {*owned, ".env"}
+        original = project_snapshot(self.project)
+
+        def assert_refused(target, revision, pin, *messages):
+            before = project_snapshot(target)
+            for options in (("--dry-run",), ()):
+                with self.subTest(target=target.name, messages=messages, options=options):
+                    output = self.install_command("update.sh", revision, *options, target=target, expected=1)
+                    for message in (*messages, pin, "matching project.yaml"):
+                        self.assertIn(message, output)
+                    self.assertEqual(project_snapshot(target), before)
+                    self.assertFalse((target / ".ai-framework/.txn").exists())
+
+        preview = self.install_command("update.sh", candidate, "--dry-run")
+        for line in ("dry-run: no files were changed", "update    .ai-framework/VERSION",
+                     f"add       {PONYTAIL}SKILL.md", f"add       {PONYTAIL}LICENSE"):
+            self.assertIn(line, preview)
+        self.assertEqual(project_snapshot(self.project), original)
+
+        blocked = workspace / "blocked"
+        shutil.copytree(self.project, blocked, ignore=shutil.ignore_patterns(".git"))
+        drift = blocked / ".ai-framework/VERSION"
+        drift.write_text(version + "\n", encoding="utf-8")
+        assert_refused(blocked, candidate, V1_RELEASE, ".ai-framework/VERSION", "modified locally")
+        shutil.copy2(self.project / ".ai-framework/VERSION", drift)
+        collision = blocked / (PONYTAIL + "SKILL.md")
+        collision.parent.mkdir()
+        shutil.copy2(self.framework / "skills/ponytail/SKILL.md", collision)
+        assert_refused(blocked, candidate, V1_RELEASE, PONYTAIL + "SKILL.md", "project-owned file conflict")
+        collision.unlink()
+
+        execution_id, package = self.standalone()
+        relative_package = package.relative_to(self.project)
+        blocked_package = blocked / relative_package
+        shutil.copytree(package, blocked_package)
+        assert_refused(blocked, candidate, V1_RELEASE, str(relative_package), "draft")
+        self.aidf("prepare", execution_id)
+        self.aidf("package", execution_id, "start")
+        _, brief = self.aidf("task", execution_id, "start")
+        state_ref = relative_package / "execution/state.json"
+        shutil.copy2(self.project / state_ref, blocked / state_ref)
+        assert_refused(blocked, candidate, V1_RELEASE, str(state_ref), "running")
+        for malformed in (b"{", b"[]", b"\xff"):
+            (blocked / state_ref).write_bytes(malformed)
+            assert_refused(blocked, candidate, V1_RELEASE, str(state_ref), "unreadable")
+
+        self.write_artifact("app.txt", "accepted fixture content\n")
+        self.write_artifact(brief["result_ref"], "# Completed under the v1 pin\n")
+        self.aidf("task", execution_id, "submit")
+        self.aidf("run-validation", execution_id)
+        self.aidf("task", execution_id, "complete")
+        self.aidf("package", execution_id, "await-acceptance")
+        self.aidf("package", execution_id, "accept", "--ref", "fixture-user")
+        _, closed = self.aidf("closeout", execution_id, "--architecture", "unchanged")
+        self.assertEqual(closed["status"], "completed")
+
+        before_update = project_snapshot(self.project)
+        with patch.dict(self.env, AIDF_INSTALL_FAIL_AFTER="2"):
+            failed = self.install_command("update.sh", candidate, expected=1)
+        self.assertIn("all changes were rolled back", failed)
+        self.assertEqual(project_snapshot(self.project), before_update)
+        self.assertFalse((self.project / ".ai-framework/.txn").exists())
+
+        self.install_command("update.sh", candidate)
+        updated = self.assert_managed_manifest(candidate, version)
+        self.assertEqual(updated["manifest_schema_version"], 1)
+        self.assertEqual({path for path in updated["files"] if path.startswith(PONYTAIL)},
+                         {PONYTAIL + "SKILL.md", PONYTAIL + "LICENSE"})
+        self.assertTrue(({CONFIG} | owned_paths).isdisjoint(updated["files"]))
+        installed = project_snapshot(self.project)
+        self.assertEqual({ref: installed[ref] for ref in owned_paths | {CONFIG}},
+                         {ref: original[ref] for ref in owned_paths | {CONFIG}})
+        self.aidf("config", "validate", expected_code=1)
+        config["schema_version"] = 2
+        config["execution"]["max_parallel_agents"] = 2
+        self.write_yaml(self.project / CONFIG, config)
+        self.aidf("config", "validate")
+        upgraded_project = commit_repository(self.project, self.env, "Review v2 config and pin framework skills")
+
+        original_project = self.project
+        clone = workspace / "fresh-clone"
+        checked(workspace, self.env, "git", "clone", "--quiet", "--no-local", str(original_project), str(clone))
+        checked(clone, self.env, "git", "remote", "remove", "origin")
+        offline_framework = self.framework.rename(workspace / "framework-offline")
+        self.project = clone
+        try:
+            self.base_commit = upgraded_project
+            self.aidf("config", "validate")
+            probe, _ = self._increment("INC-PONYTAIL", [
+                self._task("T01", "Change the app", ["app.txt"], {},
+                           skills=[{"path": PONYTAIL + "SKILL.md", "reason": "Use the managed core"},
+                                   {"path": ".agents/skills/custom/SKILL.md", "reason": "Use the project skill"}],
+                           checks=["check"]),
+            ])
+            self.aidf("validate", probe)
+            self.aidf("prepare", probe)
+        finally:
+            self.project = original_project
+            offline_framework.rename(self.framework)
+
+        draft_id, draft = self.standalone()
+        assert_refused(self.project, V1_RELEASE, candidate, str(draft), "draft")
+        self.aidf("cleanup", draft_id, "--abandon", "--confirm", draft_id)
+        preview = self.install_command("update.sh", V1_RELEASE, "--dry-run")
+        self.assertIn(f"remove    {PONYTAIL}SKILL.md", preview)
+        self.install_command("update.sh", V1_RELEASE)
+        self.aidf("config", "validate", expected_code=1)
+        checked(self.project, self.env, "git", "restore", f"--source={compatible_project}", "--", CONFIG)
+        self.aidf("config", "validate")
+        self.assertEqual(self.assert_managed_manifest(V1_RELEASE, "1.3.0"), old_manifest)
+        self.assertFalse((self.project / PONYTAIL).exists())
+        restored = project_snapshot(self.project)
+        self.assertEqual({ref: restored[ref] for ref in owned_paths | {CONFIG}},
+                         {ref: original[ref] for ref in owned_paths | {CONFIG}})
 
     def test_default_install_and_update_read_latest_from_origin(self):
         workspace = Path(self.enterContext(tempfile.TemporaryDirectory()))

@@ -31,7 +31,10 @@ Installed (framework-managed, meant to be committed in the consumer repository):
 Created once if missing (project-owned, never overwritten): `.ai-framework/project.yaml`,
 `AGENTS.md`, `.codex/config.toml`, `.agent-work/.gitignore` (ignores the whole workspace).
 
-After installing: edit `project.yaml`, then `.ai-framework/scripts/aidf doctor`.
+After installing, edit `project.yaml` and run `.ai-framework/scripts/aidf config validate`
+and `.ai-framework/scripts/aidf doctor`. Commit the installation and project skills
+before preparing an increment. AIDF 2 pins task skill files to Git blobs at the
+approved project baseline.
 
 ## Update
 
@@ -49,8 +52,10 @@ Preflight (nothing changes when any check fails):
 - locally modified managed files -> conflict (never overwritten);
 - new managed paths that already exist as project files -> conflict;
 - symbolic links or traversal in any destination path -> refused;
-- unfinished execution packages (`.agent-work/*/*/execution/state.json` not `completed`)
-  -> refused when the version changes;
+- changing the Git pin requires completed packages in the configured
+  `execution.directory` under `increments/` and `standalone/`. Drafts, active
+  packages and unreadable state block the change. The installer reports the
+  paths and installed pin;
 - obsolete managed files are removed only if unmodified; modified ones are reported.
 
 Missing managed files are restored. Project-owned files (`project.yaml`, `AGENTS.md`,
@@ -65,14 +70,39 @@ Resolving conflicts: restore the managed file (`git restore <path>` or delete it
 restored) and move customizations into project extensions (`EXTENSIONS.md`); rename project
 files that collide with new framework paths.
 
-## Rollback
+### Upgrade from 1.3.0 to 2.0
 
-- Select an earlier locally available tag with `./update.sh --target /path/to/project --version <tag>` (same safety checks), or
-- restore the project's framework files from Git:
-  `git restore --source=<commit> -- .codex/agents .agents/skills .ai-framework` (excluding
-  your own extensions if they changed since).
+1. Inventory open work in this checkout, other project checkout locations and any
+   project-specific runner. Use the installed 1.3.0 CLI and its matching config to
+   finish and close out open packages, or explicitly abandon them after preserving
+   needed work. Restore unreadable state from backup under the old pin.
+2. Save the compatible pair in a verified project commit, including
+   `.ai-framework/project.yaml` and the managed distribution. Record its framework
+   SHA from `.ai-framework/managed-files.json`. The 1.3.0 release SHA is
+   `b8067e9f770e8183a6d247db5d4747b352fe71a8`.
+3. From a checkout at the reviewed 2.0 candidate, run
+   `./update.sh --version <v2-sha> --target <project> --dry-run` and inspect the
+   plan. Rerun without `--dry-run` after resolving every blocker.
+4. Review the project-owned config migration against
+   `.ai-framework/templates/project.yaml`. For the stock 1.3.0 config, set
+   `schema_version: 2` and set `execution.max_parallel_agents` to a positive integer
+   appropriate to the project. Preserve your execution directory and project
+   settings. Run `.ai-framework/scripts/aidf config validate` from the target,
+   then commit the framework, migrated config and assigned project skills
+   before preparing work. The managed-files manifest has its own schema and
+   remains at version 1.
 
-Nothing is committed, pushed or released automatically.
+### Restore the previous framework and config pair
+
+Resolve open packages with the currently installed CLI and config. Use the
+current framework checkout to preview `./update.sh --version <previous-sha>
+--target <project> --dry-run`, then apply it. The current launcher retains its
+package checks for the 1.3.0 payload. In the target, restore only the matching
+project config with
+`git restore --source=<compatible-project-commit> -- .ai-framework/project.yaml`.
+Review and save any newer config edits before restoring it. Run the restored
+`.ai-framework/scripts/aidf config validate` and check `source_revision` in
+`.ai-framework/managed-files.json` before resuming old work.
 
 ## Uninstall
 
