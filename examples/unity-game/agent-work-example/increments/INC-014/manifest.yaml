@@ -1,6 +1,6 @@
 # Illustrative increment package (normally .agent-work/increments/INC-014/, Git-ignored).
-schema_version: 1
-framework_version: "1.0.0"
+schema_version: 2
+framework_version: "2.0.0-rc.1"
 mode: increment
 execution_id: "INC-014"
 title: "Tower upgrade system"
@@ -34,9 +34,9 @@ workstreams:
 
 integration:
   review:
-    reviewer: reviewer
+    reviewer: asset-reviewer
     reasoning: high
-    focus: [context/shared.md]
+    focus: [context/shared.md, context/persistence.md, "project:.agents/skills/review-game-assets/SKILL.md"]
 
 tasks:
   - id: T01
@@ -47,16 +47,24 @@ tasks:
     required_context: [context/shared.md, context/gameplay.md]
     optional_context: []
     source_ref: "TASK-201@r2"
-    scope: ["Assets/Scripts/Upgrades/**", "Assets/Tests/EditMode/Upgrades/**"]
+    scope: [Assets/Scripts/Upgrades/, Assets/Scripts/Towers/TowerController.cs, Assets/Tests/EditMode/Upgrades/]
+    dependency_reasons: {}
+    checks: [compile]
+    skills:
+      - {path: .agents/skills/ponytail/SKILL.md, reason: Reuse existing tower and upgrade behavior}
 
   - id: T02
     title: Persist upgrade state in save games
     specification: tasks/T02.md
     workstream: persistence
     depends_on: [T01]
+    dependency_reasons: {T01: Persist the integrated upgrade state contract}
+    scope: [Assets/Scripts/Save/SaveService.cs, Assets/Tests/EditMode/Save/]
+    checks: [compile]
+    skills:
+      - {path: .agents/skills/ponytail/SKILL.md, reason: Keep the save migration focused on the compatibility contract}
     required_context: [context/shared.md, context/persistence.md]
     optional_context: [context/gameplay.md]
-    review_policy: strict
     source_ref: "TASK-202@r1"
 
   - id: T03
@@ -67,3 +75,10 @@ tasks:
     required_context: [context/shared.md]
     optional_context: []
     source_ref: "TASK-203@r1"
+    dependency_reasons: {}
+    validation_profile: visual-assets
+    scope: [Assets/Art/UI/Upgrades/]
+    checks: [asset-import]
+    skills:
+      - {path: .agents/skills/ponytail/SKILL.md, reason: Limit edits to the assigned asset scope}
+      - {path: .agents/skills/generate-game-assets/SKILL.md, reason: Apply the project art and importer rules}

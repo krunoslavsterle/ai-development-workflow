@@ -1,5 +1,5 @@
 # Illustrative Unity project configuration.
-schema_version: 1
+schema_version: 2
 
 project:
   name: ExampleTowerGame
@@ -24,6 +24,15 @@ instructions:
 
 validation:
   default_profile: unity
+  integration_profile: unity-integration
+  resources:
+    unity:
+      compile: unity-editor:local
+    visual-assets:
+      asset-import: unity-editor:local
+    unity-integration:
+      editmode-tests: unity-editor:local
+      player-build: unity-editor:local
   profiles:
     unity:
       instructions: docs/development/VALIDATION.md
@@ -32,11 +41,12 @@ validation:
           run: scripts/unity-compile.sh
           owner: worker
           timeout_seconds: 900
+    unity-integration:
+      steps:
         - name: editmode-tests
           run: scripts/unity-editmode-tests.sh
           owner: orchestrator
           timeout_seconds: 1800
-          report: { format: junit, path: "Logs/TestResults/editmode-*.xml" }
         - name: player-build
           run: scripts/unity-player-build.sh
           owner: closeout
@@ -57,14 +67,17 @@ workflow:
   max_fix_attempts: 2
 
 execution:
+  max_parallel_agents: 2
   snapshot_exclude: []        # Library/, Temp/, Logs/ are Git-ignored in Unity projects
 
 models:
   default_worker: worker-strong
   profiles:
-    worker-weak:   { model: example-small-model, plan_reasoning: low }
-    worker-strong: { model: example-large-model, plan_reasoning: medium, escalation_reasoning: high }
-    reviewer:      { model: example-large-model, reasoning: [medium, high] }
+    worker-weak:   { model: gpt-6.2-sol, plan_reasoning: low }
+    worker-strong: { model: gpt-6.2-sol, plan_reasoning: medium, escalation_reasoning: high }
+    reviewer:      { model: gpt-6.2-astra, reasoning: [medium, high] }
+    asset-generator: { model: gpt-6.2-sol, plan_reasoning: medium }
+    asset-reviewer: { model: gpt-6.2-astra, reasoning: [high] }
 
 agents:
   extensions:

@@ -2,6 +2,19 @@
 
 All notable changes are documented here. The project follows semantic versioning.
 
+## [2.0.0-rc.1]
+
+- Increment execution reserves dependency-ready attempts in separate Git worktrees,
+  enforces capacity across the project, integrates exact worker commits and reconciles
+  pending merges after interruptions.
+- Integration review, verification and acceptance bind to the same candidate. Blockers
+  route fixes to their owners and a later review checks the delta.
+- Installation distributes the reviewed Ponytail skill. The Unity and .NET examples use
+  the schema-2 configuration and manifest.
+- Metrics report confirmed worker activity, peak concurrency, overlap and first-pass
+  integration approval alongside the existing rollout usage accounting.
+- The previous compatible pin for schema-1 configuration and packages is `v1.3.0`.
+
 ## [1.3.0] - 2026-11-27
 
 - New projects map worker-weak and worker-strong to fixed initial assignments. Increment and standalone plans select the worker by name. Conflicting planned effort is rejected for fixed profiles.

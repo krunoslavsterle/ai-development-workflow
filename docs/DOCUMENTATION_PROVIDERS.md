@@ -24,9 +24,10 @@ Generic protocol:
 3. **Retrieve** approved implementation plans (planner exports them into the package).
 4. **Preserve** source IDs and revisions in `manifest.yaml` (`source.*`,
    `tasks[].source_ref`, `requirement_refs`) and in task specifications.
-5. **Update** execution metadata and statuses only as the project protocol allows.
-6. **Preserve** project-defined acceptance rules; the provider's acceptance state is not
-   changed by agents unless the project protocol says so.
+5. **Update** execution metadata and statuses as the project protocol allows. Record
+   the task's integrated checkpoint when implementation is tracked separately.
+6. **Record** accepted status only when the exact integration candidate clears its
+   configured gates and the project authorizes the transition.
 
 Who talks to the provider: planner (read, plan export) and orchestrator (status updates).
 Workers and reviewers never query it to re-plan.
@@ -36,7 +37,7 @@ Workers and reviewers never query it to re-plan.
 Every required provider update is tracked so it cannot be forgotten or faked:
 
 ```bash
-aidf sync <exec> add --task T01 --item "set T01 status to Implemented"
+aidf sync <exec> add --task T01 --item "record T01 integrated commit"
 aidf sync <exec> done --id SYNC-001 --ref "<provider record>@<revision>"
 aidf sync <exec> list
 ```

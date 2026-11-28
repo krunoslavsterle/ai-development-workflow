@@ -1,6 +1,6 @@
 # Illustrative small increment (single context.md).
-schema_version: 1
-framework_version: "1.0.0"
+schema_version: 2
+framework_version: "2.0.0-rc.1"
 mode: increment
 execution_id: "INC-007"
 title: "Invoice PDF export"
@@ -25,6 +25,10 @@ workstreams:
 
 integration:
   validation_profile: integration
+  review:
+    reviewer: reviewer
+    reasoning: high
+    focus: [context.md]
 
 tasks:
   - id: T01
@@ -32,6 +36,11 @@ tasks:
     specification: tasks/T01.md
     workstream: export
     depends_on: []
+    dependency_reasons: {}
+    scope: [src/Billing/, tests/Billing.Tests/]
+    skills:
+      - {path: .agents/skills/ponytail/SKILL.md, reason: Apply the smallest rendering contract change}
+    checks: [build, unit-tests]
     required_context: [context.md]
     optional_context: []
   - id: T02
@@ -39,6 +48,11 @@ tasks:
     specification: tasks/T02.md
     workstream: export
     depends_on: [T01]
+    dependency_reasons: {T01: Use its integrated renderer interface}
+    scope: [src/Billing.Api/, tests/Billing.Api.Tests/]
+    skills:
+      - {path: .agents/skills/ponytail/SKILL.md, reason: Reuse the existing endpoint pattern}
+    checks: [build, unit-tests]
     required_context: [context.md]
     optional_context: []
     worker: worker-weak

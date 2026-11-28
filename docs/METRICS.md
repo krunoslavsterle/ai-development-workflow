@@ -17,13 +17,29 @@ The saved start is reused at closeout. Without it the report starts at package
 creation and flags the potential omission of earlier planning. A one-off
 `aidf metrics <exec> --since <timestamp>` overrides the start for that report.
 
-When the package has a recorded acceptance for its completion snapshot, the
-report shows the window through that acceptance and usage after it through
-collection. For a package that finishes without manual acceptance, the
+When acceptance identifies the current Increment commit, tree and revision or the
+Standalone completion snapshot, the report shows usage through acceptance and after it. For a package that finishes without manual acceptance, the
 technical boundary is the closeout measurement. An in-flight package without
 a final boundary reports usage through collection without an acceptance split.
 Cumulative intervals spanning acceptance are reported separately if their
 allocation cannot be determined.
+
+## Increment activity
+
+- `elapsed_to_acceptance_seconds` runs from the measurement start to the recorded
+  acceptance boundary. It remains unavailable until that boundary exists.
+- `worker_activity` uses confirmed registration and submission or stop timestamps for
+  implementation and fix attempts. `active_worker_seconds` sums active session time.
+  `active_wall_seconds` covers intervals with any active worker, and `overlap_seconds`
+  covers intervals with at least two. `peak_workers` is the highest simultaneous count.
+- `reservation_wait_seconds` sums recorded reservation-to-registration time. It does
+  not enter worker activity. Idle sessions, review reservations and dependency waiting
+  are outside worker activity.
+- Activity is `partial` when some attempts lack a confirmed interval and `unavailable`
+  when none can be measured. Usage has its own independent coverage status.
+- `first_pass_approved` reports the first final integration decision across the
+  increment's history. A preliminary round is excluded. Before a final decision, the
+  value is unavailable.
 
 ## Direct mode
 

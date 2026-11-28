@@ -11,7 +11,7 @@ over references instead of text, and moving every deterministic operation (ids, 
 state machines, snapshots, test runs, cleanup, metrics) out of the model into a script —
 while keeping mandatory review, validation and acceptance gates enforced.
 
-Version: see `VERSION` · Changes: `CHANGELOG.md`
+See `VERSION` for the framework version and `CHANGELOG.md` for changes.
 
 ## Supported environment
 
@@ -29,14 +29,15 @@ Run this from a framework checkout with an existing Git project as the target.
 ./install.sh --target /path/to/project
 ```
 
-The installer selects the highest stable `vMAJOR.MINOR.PATCH` tag on `origin`. Before the first stable release it uses the current tip of the remote default branch. A repository without `origin` uses its local stable tags and falls back to `HEAD`. Use `--dry-run` to preview the installation.
+The installer selects the highest stable `vMAJOR.MINOR.PATCH` tag on `origin`. Before the first stable release it uses the current tip of the remote default branch. A repository without `origin` uses its local stable tags and falls back to `HEAD`. Use `--dry-run` to preview the installation. For the schema-2 release candidate, pass the
+reviewed RC Git commit explicitly with `--version <commit>`.
 
 Result (commit these files in your project):
 
 ```text
 .codex/agents/{planner,worker-weak,worker-strong,reviewer}.toml   # managed
 .agents/skills/{plan-increment,execute-increment,execute-standalone,implement-task,
-                review-task,close-increment,close-standalone}/SKILL.md        # managed
+                review-task,close-increment,close-standalone,ponytail}/SKILL.md        # managed
 .ai-framework/{VERSION,managed-files.json,templates/,schemas/,scripts/,docs/}  # managed
 .ai-framework/project.yaml, AGENTS.md, .codex/config.toml                      # yours, created once
 .agent-work/                                                                   # Git-ignored workspace
@@ -56,7 +57,11 @@ From the framework checkout:
 Updates stop without changing anything when a managed file was modified locally, a new
 framework path collides with a project file, a path is unsafe (traversal/symlink), or
 unfinished execution packages exist. Changes are applied in a journaled transaction and
-rolled back on failure. Details: `docs/INSTALLATION.md`.
+rolled back on failure. Finish unfinished schema-1 packages using their existing framework pin.
+The previous compatible release is `v1.3.0` (`b8067e9f770e8183a6d247db5d4747b352fe71a8`).
+After the framework update, migrate the project-owned configuration to schema 2 and run
+`aidf config validate`. Save the matching framework and configuration pins for rollback.
+See [installation and rollback](docs/INSTALLATION.md).
 
 ## Test the framework
 
@@ -65,7 +70,8 @@ python3 -m unittest discover -s tests -v
 ```
 
 The suite installs the working sources from a disposable Git revision. The
-Unity and .NET example tests verify plan, configuration and routing. See the
+Unity and .NET example tests exercise configuration, worktree attempts, validation reports,
+candidate review and closeout with controlled SDK command stand-ins. See the
 [Codex compatibility notes](docs/CODEX_COMPATIBILITY.md) for runtime evidence
 and the pilot procedure.
 
@@ -108,10 +114,12 @@ Useful helper commands (`docs/HELPER.md`):
 |---|---|---|
 | Direct | small, clear changes | current session + project validation; no package |
 | Standalone | significant self-contained work outside an increment | `task.md` package, worker, independent review, validation, closeout |
-| Increment | planned unit with several related tasks | plan, context, task specs, manifest, workstreams, orchestration, reviews, integration gates, acceptance |
+| Increment | planned unit with several related tasks | approved dependency graph, isolated attempts, one integration review per candidate, validation and acceptance |
 
 The simplest sufficient mode is preferred; a Direct change that grows switches to
-Standalone. Several unfinished packages can coexist; one package writes per Git working tree.
+Standalone. The Increment coordinator reserves ready tasks into separate worktrees up to the
+configured project and runtime limits. Each dependency becomes ready after its predecessor's
+integration checkpoint.
 Rules: `docs/WORKFLOW.md`.
 
 ## How it saves tokens without losing quality
@@ -119,12 +127,12 @@ Rules: `docs/WORKFLOW.md`.
 - Progressive loading: bootstrap (role + `AGENTS.md`) -> procedure (one skill) -> task
   (spec + required context). Optional context only when needed.
 - Planner analysis is written once into context files; workers and reviewers reuse it.
-- Workers are reused per workstream; reviewers per task; delta re-reviews after fixes.
+- Compatible idle sessions may resume in a newly assigned worktree when the runtime confirms
+  the new checkout. Integration review checks the combined candidate and uses a delta after fixes.
 - Handovers carry ids and paths; agents return short YAML; nobody retells reports.
-- Subagents never inherit the parent conversation (`fork_turns: "none"`).
+- Delegated roles use fresh contexts and receive the assigned brief, paths and skill references.
 - Validation output is a short summary with a log reference; counts are never invented.
-- Gates (review, evidence bound to the reviewed snapshot, fix budget, acceptance, sync) are
-  enforced by `aidf`, not by agent self-reports.
+- `aidf` enforces review, candidate-bound evidence, fix budgets, acceptance and sync.
 
 Actual savings must be measured in real projects (`docs/METRICS.md`).
 
@@ -164,9 +172,9 @@ Examples (illustrative): `examples/unity-game/`, `examples/dotnet-service/`.
 | `managed file was modified locally` on update | `git restore <path>`; move customizations into extensions |
 | `working tree is owned by running package X` | `aidf package X pause` (or finish it), or use a separate Git worktree |
 | `uncommitted changes of other unfinished packages` | commit/resolve those changes or use a separate worktree; nothing is stashed automatically |
-| `working tree changed since task ... was submitted` | the worker resubmits: `aidf task <exec> <task> resubmit` |
+| stale attempt or integration candidate | inspect `aidf resume <exec>` and resolve the recorded checkout or attempt |
 | `fix budget exhausted` | block with next action; only the user can extend (`extend-budget`) |
-| `validation changed the working tree` | Git-ignore build outputs or set `execution.snapshot_exclude` |
+| `validation changed the working tree` | Git-ignore generated worktree output. Standalone snapshot exclusions are also available. |
 | `no model mapped for ...` note | add `models.profiles` or accept the runtime default model |
 | interrupted install/update | rerun; the interrupted transaction is rolled back first |
 

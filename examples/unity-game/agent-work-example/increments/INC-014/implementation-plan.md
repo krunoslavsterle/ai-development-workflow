@@ -30,5 +30,7 @@
 
 ## Validation strategy
 
-- Package: player build (closeout step), integration review of the save/upgrade contract.
+- T01 and T03 can run concurrently. Reserve T02 after T01 integrates so persistence uses the integrated upgrade contract.
+- Compile and asset import checks run in their worker checkouts. The candidate runs EditMode tests and the player build before integration review.
+- The independent asset reviewer applies the art rules and reviews the combined save/upgrade contract.
 - Acceptance: manual play-test checklist.

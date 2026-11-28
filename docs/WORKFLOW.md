@@ -11,8 +11,8 @@ other reference documents. Read this document when choosing or changing a mode.
    validation, state, snapshots, validation runs, metrics and cleanup.
 3. AI reasoning only where judgment is needed: planning, implementation, review, failure
    classification.
-4. Reuse acquired knowledge - planner analysis goes into context files; workers and
-   reviewers do not repeat it; sessions are reused per workstream.
+4. Put planner analysis in shared context files. Reuse a compatible idle session only
+   after confirming its assigned checkout and runtime profile.
 5. Optimize total cost until an accepted result (including failed attempts), never by
    skipping mandatory gates.
 6. Never invent requirements, results or validation evidence.
@@ -51,16 +51,22 @@ requires one.
 
 ### Increment Mode
 
-1. Requirements analysis and 2. planning (plan-increment skill, planner)
-3. Approval (project rules)
-4. Execution package generation (`aidf prepare`)
-5. Orchestration, 6. implementation, 7. independent review, 8. project validation
-   (execute-increment skill)
-9. Integration validation / review (package gates)
-10. Acceptance (`aidf package <id> accept`)
-11. Closeout and 12. cleanup (close-increment skill)
+1. Plan the dependency graph and exact write scopes. Pin task specifications, project
+   references, skills, checks and the Git baseline.
+2. Approve the plan according to project policy, then validate and prepare the canonical
+   package. Start it from the coordinating checkout.
+3. Reserve ready tasks up to the available project and runtime slots. Record the attempt,
+   worktree and branch before dispatch. Register the actual worker session and cwd.
+4. Validate each committed attempt in its assigned worktree. Submit and integrate it.
+   The integration checkpoint releases its dependents.
+5. Run the required validation on the final candidate and register an independent
+   integration reviewer. Route blockers to their owning tasks and review the fix delta.
+6. Record required user acceptance, complete provider sync and retain evidence before
+   safe cleanup.
 
-Prefer a fresh main Codex session per increment. Plan once per increment.
+Prefer a fresh main Codex session per increment. See the `execute-increment` skill for
+the installed CLI commands. Standalone continues to use its task-level review, and
+Direct uses applicable project checks.
 
 ## Roles
 
@@ -69,7 +75,7 @@ Prefer a fresh main Codex session per increment. Plan once per increment.
 | Planner | `planner` | analysis, plan, tasks, context, package | implements project code, makes unapproved product decisions |
 | Orchestrator | `orchestrator` (usually the main session) | preflight, delegation, state, validation runs, retries, sync, closeout | implements or reviews when those roles are required, retells reports |
 | Worker | `worker-weak`, `worker-strong`, project worker extensions | implementation, tests, worker validation, result file | widens scope, re-plans, queries the provider |
-| Reviewer | `reviewer`, project reviewer extensions | independent PASS/FAIL, findings | edits code, re-plans |
+| Reviewer | `reviewer`, project reviewer extensions | independent decision and findings for the assigned candidate or Standalone task | edits code, re-plans |
 
 Role instructions are behavioural. Codex subagents inherit the parent's sandbox, approval
 policy and tools, so they are not a security boundary (see `CODEX_COMPATIBILITY.md`).
@@ -81,11 +87,13 @@ policy and tools, so they are not a security boundary (see `CODEX_COMPATIBILITY.
 | Valid configuration and manifest, verified Git baseline | `aidf prepare`, `aidf validate` |
 | Plan approval reference (if required) | `aidf prepare`, `aidf package start` |
 | Single writer per working tree | `aidf package start/resume`, writer-dependent transitions |
-| Dependencies completed | `aidf task ... start` |
-| Independent review passed on the current snapshot (unless policy `none`, which is invalid while review is mandatory) | `aidf task ... complete` |
-| Passing validation evidence for every required step at the current snapshot | `aidf task ... complete`, package gates |
+| Dependencies integrated and a slot available | Increment `aidf task ... start` or `fix-start` |
+| Independent review on the final integrated candidate | Increment package gate |
+| Independent task review on the current snapshot when required | Standalone `aidf task ... complete` |
+| Required checks on the bound attempt or final candidate | Increment submit and package gates |
+| Required checks on the current snapshot | Standalone completion and package gates |
 | Fix budget | `aidf task ... fix-start` |
-| All tasks completed, integration gates, acceptance (if required), documentation sync done | `aidf package ... await-acceptance`, `aidf closeout` |
+| Final candidate gates, required acceptance and provider synchronization | `aidf package ... await-acceptance`, `aidf closeout` |
 | Only closed-out packages are removed | `aidf cleanup` |
 
 Agent status messages are claims. Only evidence recorded by `aidf` satisfies a gate.
@@ -112,9 +120,14 @@ and not an archive: completed packages are removed after closeout.
 - Agents receive explicit package/task paths and must not scan `.agent-work/`, load other
   packages, all tasks, all reviews or complete logs. The orchestrator may read minimal
   metadata of other packages (`aidf status`) for conflict checks.
-- One active writer per Git working tree. Pausing or switching work never stashes,
-  discards or commits; if changes of different packages cannot be isolated, `aidf` reports a
-  blocker. Parallel work belongs in separate Git worktrees (not automated in v1).
+- Each Increment has one integration worktree and an isolated worktree for each worker
+  attempt. The coordinator owns state and Git integration. On interruption, it resumes the
+  saved exact merge candidate or records the discrepancy with the existing work preserved.
+- Worker, fix and review assignments consume project slots. Open idle sessions still count
+  against the runtime's thread allowance. The main orchestrator remains outside the
+  project limit.
+- Cleanup protects existing worktree data, including ignored output. Preserve needed
+  artifacts and remove confirmed disposable output before retrying cleanup.
 
 ## Progressive context loading
 

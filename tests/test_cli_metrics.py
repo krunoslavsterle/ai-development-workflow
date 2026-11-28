@@ -154,3 +154,81 @@ class MetricsTests(InstalledCliTestCase):
         self.assertEqual(result["tokens"]["totals"]["uncached_input_tokens"], 3)
         self.assertEqual(result["tokens"]["totals"]["reasoning_output_tokens"], 2)
         self.assertEqual(result["cost"]["api_cost_estimate"], 0.0125)
+
+
+    def test_increment_measures_confirmed_overlap_and_reviews_once_per_candidate(self):
+        execution_id, package = self.parallel_increment()
+        self.aidf("prepare", execution_id)
+        state_file = package / "execution/state.json"
+        state = json.loads(state_file.read_text(encoding="utf-8"))
+        state["status"] = "awaiting_acceptance"
+        candidate = state["base_commit"]
+        tree = state["baseline_snapshot"]
+        state["integration"].update(commit=candidate, tree=tree)
+
+        def stamp(second):
+            return (datetime.fromisoformat(START) + timedelta(seconds=second)).isoformat()
+
+        state["acceptance"].update(ref="fixture", at=stamp(30), snapshot=candidate, commit=candidate,
+                                   tree=tree, plan_revision=state["plan_revision"])
+        state["integration"]["reviews"] = [
+            {"id": "IR01", "final": False, "verdict": "APPROVED"},
+            {"id": "IR02", "final": True, "verdict": "BLOCKED", "superseded": True},
+            {"id": "IR03", "final": True, "verdict": "APPROVED"},
+        ]
+        state["history"][0]["at"] = START
+
+        def record_attempt(task, attempt_id, action, reserved, started, finished):
+            worker_id = f"{task}-{attempt_id}"
+            record = {
+                "execution_id": execution_id, "plan_revision": state["plan_revision"], "task_id": task,
+                "attempt_id": attempt_id, "phase": "integrated", "base_commit": candidate,
+                "branch": f"aidf/{execution_id}/{task}/{attempt_id}", "worktree": str(self.project),
+                "session_id": worker_id, "worker_commit": candidate, "evidence_refs": [],
+                "result_ref": f"execution/results/{worker_id}.md", "reserved_at": stamp(reserved),
+                "started_at": stamp(started), "finished_at": stamp(finished),
+            }
+            task_state = state["tasks"][task]
+            task_state["attempt_history"].append(record)
+            task_state.update(phase="integrated", current_attempt=attempt_id, integration_commit=candidate,
+                              integration_tree=tree)
+            state["history"].append({"event": action, "at": stamp(reserved), "task": task,
+                                     "attempt_id": attempt_id, "to": "reserved"})
+            self.rollout(worker_id, stamp(started), response(stamp(started + 1), f"answer-{worker_id}", 10))
+
+        record_attempt("A", 1, "start", 7, 10, 16)
+        record_attempt("B", 1, "start", 11, 12, 19)
+        record_attempt("A", 2, "fix-start", 18, 20, 22)
+        state_file.write_text(json.dumps(state), encoding="utf-8")
+        _, report = self.aidf("metrics", execution_id, "--since", START)
+        workflow = report["workflow"]
+        activity = workflow["worker_activity"]
+        self.assertEqual((activity["status"], activity["peak_workers"], activity["overlap_seconds"]),
+                         ("measured", 2, 4))
+        self.assertEqual((activity["active_worker_seconds"], activity["active_wall_seconds"],
+                          activity["reservation_wait_seconds"]), (15, 11, 6))
+        self.assertEqual(activity["active_seconds_by_phase"], {"initial_implementation": 13, "fix_implementation": 2})
+        self.assertEqual(workflow["elapsed_to_acceptance_seconds"], 30)
+        self.assertEqual(workflow["review_cycles"], 2)
+        self.assertFalse(workflow["first_pass_approved"])
+        self.assertEqual(report["tokens"]["by_phase"]["fix_implementation"]["total_tokens"], 10)
+
+        state["tasks"]["A"]["attempt_history"][1].pop("finished_at")
+        state_file.write_text(json.dumps(state), encoding="utf-8")
+        _, report = self.aidf("metrics", execution_id, "--since", START)
+        self.assertEqual(report["workflow"]["worker_activity"]["status"], "partial")
+        self.assertEqual(report["workflow"]["worker_activity"]["incomplete_attempts"], 1)
+
+    def test_increment_metrics_mark_missing_activity_and_usage_unavailable(self):
+        execution_id, _ = self.parallel_increment()
+        self.aidf("prepare", execution_id)
+        self.aidf("package", execution_id, "start")
+        self.aidf("task", execution_id, "F", "start")
+        _, report = self.aidf("metrics", execution_id)
+        activity = report["workflow"]["worker_activity"]
+        self.assertEqual(activity["status"], "unavailable")
+        self.assertIsNone(activity["peak_workers"])
+        self.assertIsNone(activity["overlap_seconds"])
+        self.assertIsNone(report["workflow"]["elapsed_to_acceptance_seconds"])
+        self.assertIsNone(report["workflow"]["first_pass_approved"])
+        self.assertEqual(report["tokens"]["status"], "unavailable")

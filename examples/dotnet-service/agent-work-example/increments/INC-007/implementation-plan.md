@@ -7,4 +7,6 @@
 - [T01](tasks/T01.md) — PDF rendering service
 - [T02](tasks/T02.md) — Export endpoint
 
-Verify the endpoint-to-renderer contract in package integration tests.
+Integrate T01 before reserving T02 so the endpoint uses the approved renderer interface.
+Run build and unit tests for each attempt. Run integration tests and independent review on
+the final integration commit before closeout.

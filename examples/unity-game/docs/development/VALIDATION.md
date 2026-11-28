@@ -1,12 +1,9 @@
-# Validation (illustrative Unity project)
+# Validation for the Unity example
 
-- `compile` (worker): batchmode script compilation, see `scripts/unity-compile.sh`. Fails on
-  any compiler error. Workers run it before reporting `ready_for_review`.
-- `editmode-tests` (orchestrator): Unity Test Framework EditMode tests after the review
-  passes. Results: NUnit-compatible XML in `Logs/TestResults/` (parsed as JUnit-style
-  `testcase` elements by `aidf`).
-- `player-build` (closeout): one player build per increment, not per task.
-- Manual: the play-test checklist in the profile's `manual` list is confirmed by the user
-  at acceptance (`aidf package <id> accept --manual-check ...`).
-- Never run two Unity editor instances on the same project; the single-writer rule keeps
-  validation sequential.
+- Run `compile` and `asset-import` in their assigned task worktrees.
+- Run `editmode-tests` and `player-build` on the exact integration commit before review.
+  The EditMode wrapper records counts from the current NUnit 3 XML report and saves the
+  raw report under the checkout's Git-ignored `Logs/TestResults/`. [NUnit result format](https://docs.nunit.org/articles/nunit/technical-notes/usage/Test-Result-XML-Format.html)
+- Confirm the gameplay and art checks with `aidf package <id> accept --manual-check ...`.
+- The Editor steps share the resource ID `unity-editor:local`. Use the same ID in every
+  checkout that shares the physical resource.

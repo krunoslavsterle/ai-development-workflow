@@ -1,5 +1,5 @@
 # Illustrative .NET service configuration.
-schema_version: 1
+schema_version: 2
 
 project:
   name: ExampleBillingService
@@ -39,6 +39,7 @@ workflow:
   standalone_requires_approval: false
 
 execution:
+  max_parallel_agents: 2
   snapshot_exclude: [docs/development/evidence/]  # package outputs, including closeout retries
 
 retention:
@@ -48,11 +49,6 @@ retention:
 models:
   default_worker: worker-strong
   profiles:
-    worker-weak:   { model: example-small-model, plan_reasoning: low }
-    worker-strong: { model: example-large-model, plan_reasoning: medium, escalation_reasoning: high }
-    reviewer:      { model: example-large-model, reasoning: [medium, high] }
-
-metrics:
-  pricing:
-    example-large-model: { input: 1.25, cached_input: 0.125, output: 10.0 }
-    example-small-model: { input: 0.25, cached_input: 0.025, output: 2.0 }
+    worker-weak:   { model: gpt-6.2-sol, plan_reasoning: low }
+    worker-strong: { model: gpt-6.2-sol, plan_reasoning: medium, escalation_reasoning: high }
+    reviewer:      { model: gpt-6.2-astra, reasoning: [medium, high] }

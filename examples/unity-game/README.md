@@ -1,19 +1,22 @@
-# Example A - Unity game project (illustrative)
+# Unity tower upgrade example
 
-Shows how a Unity project configures the framework **without changing generic agents or
-skills**. Everything here is illustrative: the Unity command lines in `scripts/` and the
-increment package describe a fictional game; they are not runnable fixtures and the paths
-(`Assets/...`) do not exist in this repository.
+A schema-2 configuration and plan for a fictional Unity game. The wrappers expect an
+installed Unity Editor, a suitable project and a project-owned player build method.
+Set `UNITY_PATH` to the authorized Editor binary.
 
-| File | Shows |
-|---|---|
-| `.ai-framework/project.yaml` | Unity validation profiles, ownership/order, extensions, model mapping |
-| `docs/development/VALIDATION.md` | Unity-specific validation references used by the profiles |
-| `scripts/*.sh` | thin wrappers the profiles call (illustrative Unity batchmode invocations) |
-| `.codex/agents/asset-generator.toml`, `asset-reviewer.toml` | project extension agents |
-| `.agents/skills/generate-game-assets/`, `review-game-assets/` | project extension skills |
-| `agent-work-example/increments/INC-014/` | an increment package as the planner would export it (normally in `.agent-work/`, Git-ignored) |
+1. Install the framework into the Git project. Copy this example's project configuration,
+   agent extensions, skills and validation scripts. Merge the ignore rules for generated
+   Unity files. Commit the configuration and assigned skill files.
+2. Configure the external provider in the project and copy
+   `agent-work-example/increments/INC-014/` to `.agent-work/increments/INC-014/`.
+   Set the exact approved project baseline and plan reference.
+3. Run the installed `.ai-framework/scripts/aidf config validate`, followed by
+   `aidf validate INC-014`, `aidf prepare INC-014` and `aidf package INC-014 start`.
+4. T01 and T03 can be active in different worktrees. T02 starts after T01 integrates.
+   Confirm each worker's actual cwd and model before validation, submission and integration.
+5. Run integration checks on the final commit. Register `asset-reviewer` for the independent
+   candidate review. Record manual gameplay and art acceptance before closeout.
 
-Validation order chosen by this project (not a framework rule): worker compile check ->
-independent review -> orchestrator-run EditMode tests -> player build at closeout -> manual
-visual check at acceptance.
+The resource ID `unity-editor:local` serializes procedures that share the same local Editor
+resource. Cleanup protects files left in worktrees. Preserve needed output and remove
+confirmed disposable artifacts before retrying cleanup.

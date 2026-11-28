@@ -1,7 +1,7 @@
 # Codex compatibility
 
 From the framework checkout,
-run `./install.sh --target /path/to/smoke-project`.
+run `./install.sh --version <reviewed-commit> --target /path/to/smoke-project`.
 Record the installed `source_revision` and the Codex version with the results.
 
 ## Minimum version
@@ -26,8 +26,8 @@ Record the installed `source_revision` and the Codex version with the results.
   these; it sets no `model` so that spawn-time selection works (an agent-file `model`
   cannot be overridden at spawn).
 - Keys such as `sandbox_mode`, `approval_policy` or `mcp_servers` in agent files are
-  ignored by Codex. Subagents inherit the parent's sandbox, approval policy, working
-  directory and MCP tools.
+  ignored by Codex. Use the runtime's actual checkout capability and confirm cwd
+  separately from the declared assignment.
 
 **Consequence:** reviewer "read-only" and worker "do not query the provider" rules are
 behavioural instructions, not isolation. The only real capability restriction an agent file
@@ -42,7 +42,10 @@ Read the tool descriptions on the target surface and pass the role from
 argument where available. Keep [session management](SESSION_MANAGEMENT.md) at
 hand for runtime-specific syntax. The generic agent TOMLs leave model selection
 to the project mapping and runtime. Record the actual model and reasoning when
-the surface exposes them.
+the surface exposes them. Confirm the actual absolute cwd and branch before registering
+an Increment attempt. A surface that cannot establish the assigned worktree identity
+leaves the reservation unregistered. Track open runtime threads separately from the
+configured project cap, including idle sessions.
 
 ## Skills
 
@@ -56,7 +59,15 @@ used, which matches the framework's progressive loading. Invoke explicitly with
 `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl`; subagents have their own files with
 `session_meta.source.subagent`. Used by `aidf metrics` (`METRICS.md`).
 
-## Verification for 1.0
+## Verification for 2.0
+
+Run the installed fixtures on the exact candidate. The suite checks schema 2, worktree
+reservations, merge recovery, review and validation. A runtime smoke test additionally
+verifies overlapping worker sessions with distinct cwd and branch, reuse after a
+confirmed stop, and actual loading of the installed Ponytail and assigned project skills.
+Use the reported runtime capability to choose the project's effective parallel limit.
+
+## Historical verification for 1.0
 
 Run `python3 -m unittest discover -s tests -v`. The suite covers the installed
 helper and synthetic execution and metrics fixtures. It also checks install,
@@ -98,8 +109,7 @@ The technical fixture checks support a local release candidate. Start the
 controlled pilot once the target surface passes the bounded delegation smoke.
 Start with a small correction to a domain rule with a deterministic regression
 test. Use Direct as the baseline and a Standalone package for the framework run.
-For Increment, use a small change with two dependent tasks and one cross-task
-check. Compare it with the project's ordinary execution flow for that change.
+For Increment, use a small task graph with independent work and a dependent task plus a cross-task check. Compare it with the project's ordinary execution flow for that change.
 Use separate sessions and clean worktrees from the same base. Keep the criteria
 and validation scope equal within each comparison.
 

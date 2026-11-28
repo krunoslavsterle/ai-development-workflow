@@ -13,7 +13,7 @@ are rejected.
 
 | Key | Default | Description |
 |---|---|---|
-| `schema_version` | required | `1` |
+| `schema_version` | required | `2` |
 | `project.name` | required | display name |
 | `project.type` | - | free text (application, game, library, ...) |
 | `documentation.provider` | `local` | `local` or `external` |
@@ -26,6 +26,7 @@ are rejected.
 | `validation.default_profile` | required when profiles exist | profile for tasks without an explicit one |
 | `validation.integration_profile` | - | package-level profile (otherwise `closeout`-owned steps of the default profile) |
 | `validation.profiles.<name>` | - | see below |
+| `validation.resources.<profile>.<step>` | - | stable physical resource ID for shared validation |
 | `workflow.single_writer` | `true` | one writing package per working tree |
 | `workflow.require_plan_approval` | `true` | increments need `source.approval_ref` |
 | `workflow.standalone_requires_approval` | `false` | standalone tasks need `approval_ref` |
@@ -33,11 +34,12 @@ are rejected.
 | `workflow.require_manual_acceptance` | `true` | closeout needs `aidf package accept` |
 | `workflow.max_fix_attempts` | `2` | per-task fix budget (0-10) |
 | `workflow.reuse_worker_sessions` / `reuse_reviewer_sessions` | `true` | session reuse |
-| `workflow.default_review_policy` | `full` | `none`, `batch`, `full`, `strict` |
+| `workflow.default_review_policy` | `full` | default task review policy, including Standalone |
 | `workflow.rereview` | `delta` | `delta` or `full` re-reviews |
 | `workflow.reviewer_runs_validation` | `false` | reviewer-owned steps become task gates and appear in review briefs |
+| `execution.max_parallel_agents` | `4` | positive integer, including `1` for serial execution. The available runtime slots can lower effective concurrency. |
 | `execution.directory` | `.agent-work/` | execution workspace (Git-ignored) |
-| `execution.snapshot_exclude` | `[]` | pathspecs excluded from snapshots (e.g. generated files that are not ignored) |
+| `execution.snapshot_exclude` | `[]` | extra pathspecs for legacy snapshot collection. Increment checks use clean worktrees with Git-ignored output. |
 | `retention.evidence_dir` | `.agent-work/evidence/` | evidence summaries kept after cleanup (choose a committed path to keep them in Git) |
 | `retention.metrics_dir` | `.agent-work/metrics/` | compact metrics per package |
 | `retention.keep_logs` | `failed` | `none`, `failed` or `all` logs copied at closeout |
@@ -82,17 +84,23 @@ Ownership defines who runs a step and when it gates:
 
 | Owner | Runs | Gate |
 |---|---|---|
-| `worker` | worker, during implementation and fixes | task completion |
-| `orchestrator` | orchestrator, after a passing review | task completion |
-| `reviewer` | reviewer, only if `workflow.reviewer_runs_validation` | task completion when enabled |
+| `worker` | assigned task checkout | planned task checks before submission |
+| `orchestrator` | assigned task or integration checkout | planned task checks or candidate validation |
+| `reviewer` | assigned reviewer for configured checks | configured task or candidate checks |
 | `closeout` | orchestrator, once per package | package gates (when no integration profile is set) |
 
-Steps run in the listed order. Validation protocol: `VALIDATION.md`.
+Steps run in the listed order. An Increment manifest lists the check names for each
+task. A shared tool or service can use the same `validation.resources.<profile>.<step>`
+ID across checkouts. See [validation](VALIDATION.md).
+
+Finish schema-1 packages with their compatible framework pin. After updating the managed
+distribution from `v1.3.0`, migrate the project-owned configuration to schema 2 and run
+`aidf config validate`.
 
 ## Minimal example
 
 ```yaml
-schema_version: 1
+schema_version: 2
 project: { name: Example }
 validation:
   default_profile: default

@@ -1,7 +1,7 @@
 ---
 # Illustrative standalone task (normally .agent-work/standalone/<id>-<slug>/task.md).
-schema_version: 1
-framework_version: "1.0.0"
+schema_version: 2
+framework_version: "2.0.0-rc.1"
 execution_id: "S-20260115-3f9a"
 base_commit: "89abcdef0123456789abcdef0123456789abcdef"
 provider: local
@@ -14,7 +14,7 @@ review_policy: full
 validation_profile: default
 required_context: []
 optional_context: []
-scope: ["src/Billing/**", "tests/Billing.Tests/**"]
+scope: [src/Billing/, tests/Billing.Tests/]
 ---
 
 # Fix invoice total rounding

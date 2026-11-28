@@ -186,11 +186,13 @@ def _registrations(state: dict) -> dict:
         remember(info.get("session_id"), info.get("role"), info.get("model"))
     for task in state["tasks"].values():
         remember(task.get("worker_session"), "worker", task.get("actual_model"))
+        for attempt in task.get("attempt_history", []):
+            remember(attempt.get("session_id"), "worker", attempt.get("model"))
         remember(task.get("reviewer_session"), "reviewer")
         for review in task["reviews"]:
             remember(review.get("reviewer_session"), "reviewer")
     for review in state["integration"]["reviews"]:
-        remember(review.get("reviewer_session"), "reviewer")
+        remember(review.get("reviewer_session"), "reviewer", review.get("model"))
     return registered
 
 
@@ -278,49 +280,145 @@ def _collect_usage(ctx: Ctx, registered: dict, start, end, accepted=None, phase_
     return result
 
 
+def _increment_workers(state: dict, windows: dict) -> None:
+    phases = {(event.get("task"), event.get("attempt_id")):
+              "fix_implementation" if event["event"] == "fix-start" or event.get("from") == "fix-needed"
+              else "initial_implementation"
+              for event in state["history"] if event.get("to") == "reserved"}
+    for task_id, task in state["tasks"].items():
+        for attempt in task.get("attempt_history", []):
+            started = _timestamp(attempt.get("started_at"))
+            reserved = _timestamp(attempt.get("reserved_at"))
+            finished = _timestamp(attempt.get("finished_at") or attempt.get("stopped_at"))
+            session = attempt.get("session_id")
+            if started and reserved and reserved <= started:
+                windows["reservation"].append((reserved, started))
+            elif session or started or attempt.get("phase") == "reserved" or attempt.get("writer_unconfirmed"):
+                windows["missing_reservations"] += 1
+            if started and finished and started <= finished and session:
+                key = (task_id, attempt["attempt_id"])
+                windows["worker"].append((started, finished, phases.get(key, "unattributed"), session))
+            elif (session or started or attempt.get("writer_unconfirmed")
+                  or attempt.get("phase") in ("running", "implemented", "integrated")):
+                windows["incomplete_attempts"] += 1
+
+
 def _windows(state: dict) -> dict:
-    """Time windows per task for implementation/fix and per review."""
-    windows = {"worker": [], "reviewer": []}
-    open_work: dict[str, tuple] = {}
-    for event in state["history"]:
-        task, at = event.get("task"), parse_iso(event.get("at"))
-        if event["event"] in ("start", "fix-start") and task:
-            open_work[task] = ("initial_implementation" if event["event"] == "start" else "fix_implementation", at)
-        elif event["event"] in ("submit", "resubmit") and task in open_work:
-            phase, begin = open_work.pop(task)
-            windows["worker"].append((begin, at, phase))
+    """Construct confirmed worker and reviewer intervals."""
+    windows = {"worker": [], "reviewer": [], "reservation": [], "incomplete_attempts": 0,
+               "missing_reservations": 0}
+    if state["mode"] == "increment":
+        _increment_workers(state, windows)
+    else:
+        open_work = {}
+        for event in state["history"]:
+            task, at = event.get("task"), _timestamp(event.get("at"))
+            if event["event"] in ("start", "fix-start") and task:
+                phase = "initial_implementation" if event["event"] == "start" else "fix_implementation"
+                open_work[task] = (phase, at)
+            elif event["event"] in ("submit", "resubmit") and task in open_work:
+                phase, begin = open_work.pop(task)
+                windows["worker"].append((begin, at, phase, None))
     for task in state["tasks"].values():
         for review in task["reviews"]:
-            begin, end = parse_iso(review.get("started_at")), parse_iso(review.get("finished_at"))
+            begin, end = _timestamp(review.get("started_at")), _timestamp(review.get("finished_at"))
             phase = "initial_review" if review.get("type") == "full" and review["id"] == "R01" else (
                 "delta_review" if review.get("type") == "delta" else "full_rereview")
-            windows["reviewer"].append((begin, end, phase))
+            windows["reviewer"].append((begin, end, phase, review.get("reviewer_session")))
     for review in state["integration"]["reviews"]:
-        windows["reviewer"].append((parse_iso(review.get("started_at")), parse_iso(review.get("finished_at")),
-                                    "integration_review"))
+        v2 = state["mode"] == "increment"
+        begin = _timestamp(review.get("registered_at" if v2 else "started_at"))
+        end = _timestamp(review.get("finished_at"))
+        if v2 and not (begin and end and begin <= end):
+            # A reservation or interrupted session has no confirmed activity interval.
+            continue
+        if not v2 or review.get("reviewer_session"):
+            windows["reviewer"].append((begin, end, "integration_review", review.get("reviewer_session")))
     return windows
 
 
-def _phase_for(at, role: str, windows: dict, prepared_at, closing_at) -> str:
+def _phase_for(at, role: str, windows: dict, prepared_at, closing_at, session: str | None = None) -> str:
     if at is None:
         return "unattributed"
     if prepared_at and at < prepared_at:
         return "planning_and_package_generation"
     if role in ("worker", "reviewer"):
-        matching = {phase for begin, end, phase in windows[role]
-                    if begin and at >= begin and (end is None or at <= end)}
+        matching = {phase for begin, end, phase, worker in windows[role]
+                    if (session is None or session == worker)
+                    and begin and at >= begin and (end is None or at <= end)}
         return matching.pop() if len(matching) == 1 else "unattributed"
     if closing_at and at >= closing_at:
         return "closeout"
     return "orchestration"
 
 
-def _workflow_stats(state: dict) -> dict:
+def _worker_activity(windows: dict, start, end) -> dict:
+    workers_at, phase_seconds = {}, {}
+    for begin, finish, phase, session in windows["worker"]:
+        left, right = max(begin, start), min(finish, end)
+        if left < right:
+            phase_seconds[phase] = phase_seconds.get(phase, 0) + (right - left).total_seconds()
+            starts = workers_at.setdefault(left, {})
+            ends = workers_at.setdefault(right, {})
+            starts[session] = starts.get(session, 0) + 1
+            ends[session] = ends.get(session, 0) - 1
+    active = {}
+    peak = overlap = worker_seconds = wall = 0
+    prior = start
+    for at, changes in sorted(workers_at.items()):
+        duration = (at - prior).total_seconds()
+        worker_seconds += duration * len(active)
+        if active:
+            wall += duration
+        if len(active) >= 2:
+            overlap += duration
+        for session, change in changes.items():
+            count = active.get(session, 0) + change
+            if count:
+                active[session] = count
+            else:
+                active.pop(session, None)
+        peak = max(peak, len(active))
+        prior = at
+    incomplete = windows["incomplete_attempts"]
+    measured = bool(windows["worker"])
+    reservations = windows["reservation"]
+    wait = sum(max(0, (min(finish, end) - max(begin, start)).total_seconds())
+               for begin, finish in reservations)
+    return {
+        "status": "partial" if measured and incomplete else "measured" if measured else "unavailable",
+        "confirmed_intervals": len(windows["worker"]), "incomplete_attempts": incomplete,
+        "peak_workers": peak if measured else None,
+        "overlap_seconds": round(overlap, 6) if measured else None,
+        "active_worker_seconds": round(worker_seconds, 6) if measured else None,
+        "active_wall_seconds": round(wall, 6) if measured else None,
+        "active_seconds_by_phase": {phase: round(seconds, 6) for phase, seconds in sorted(phase_seconds.items())}
+                                   if measured else None,
+        "reservation_wait_seconds": round(wait, 6) if reservations else None,
+        "reservation_status": ("partial" if windows["missing_reservations"] else "measured")
+                              if reservations else "unavailable",
+    }
+
+
+def _acceptance_matches(state: dict) -> bool:
+    acceptance = state["acceptance"]
+    if not acceptance.get("ref") or not acceptance.get("snapshot"):
+        return False
+    if state["mode"] != "increment":
+        return acceptance["snapshot"] == state.get("completion_snapshot")
+    integration = state["integration"]
+    return (acceptance.get("commit") == integration.get("commit")
+            and acceptance.get("tree") == integration.get("tree")
+            and acceptance.get("plan_revision") == state["plan_revision"])
+
+
+def _workflow_stats(state: dict, windows: dict, start, end, accepted) -> dict:
     tasks = state["tasks"].values()
     reviewed = [t for t in tasks if any(r.get("verdict") in ("PASS", "FAIL") for r in t["reviews"])]
     first_pass = [t for t in reviewed
                   if next(r["verdict"] for r in t["reviews"] if r.get("verdict") in ("PASS", "FAIL")) == "PASS"]
-    return {
+    reviews = state["integration"]["reviews"]
+    stats = {
         "tasks_total": len(state["tasks"]),
         "accepted_tasks": sum(1 for t in tasks if t["phase"] == "completed"),
         "review_cycles": sum(1 for t in tasks for r in t["reviews"] if r.get("verdict") in ("PASS", "FAIL")),
@@ -328,8 +426,19 @@ def _workflow_stats(state: dict) -> dict:
         "escalations": sum(t["attempts"]["escalations"] for t in tasks),
         "blocked_tasks": sum(1 for t in tasks if t["phase"] == "blocked"),
         "first_pass_review_rate": round(len(first_pass) / len(reviewed), 3) if reviewed else None,
-        "integration_reviews": len(state["integration"]["reviews"]),
+        "integration_reviews": len(reviews),
+        "elapsed_to_acceptance_seconds": round((accepted - start).total_seconds(), 6) if accepted else None,
     }
+    if state["mode"] == "increment":
+        decisions = [r["verdict"] for r in reviews
+                     if r.get("final", True) and r.get("verdict") in ("APPROVED", "BLOCKED")]
+        integrated = sum(t["phase"] == "integrated" for t in tasks)
+        accepted_candidate = accepted is not None or state["status"] == "completed" or _acceptance_matches(state)
+        stats.update(integrated_tasks=integrated, accepted_tasks=integrated if accepted_candidate else 0,
+                     review_cycles=len(decisions), first_pass_review_rate=float(decisions[0] == "APPROVED") if decisions else None,
+                     first_pass_approved=decisions[0] == "APPROVED" if decisions else None,
+                     worker_activity=_worker_activity(windows, start, accepted or end))
+    return stats
 
 
 def _cost(ctx: Ctx, by_model: dict) -> dict:
@@ -377,8 +486,7 @@ def collect(ctx: Ctx, pkg: Path, state: dict, since: str | None = None, *, closi
     accepted = None
     boundary = None
     if acceptance["required"]:
-        if (acceptance.get("ref") and state.get("completion_snapshot")
-                and acceptance.get("snapshot") == state["completion_snapshot"]):
+        if _acceptance_matches(state):
             accepted = _timestamp(acceptance.get("at"))
             boundary = "user_acceptance" if accepted is not None else None
     elif closing or state["status"] == "completed":
@@ -407,7 +515,8 @@ def collect(ctx: Ctx, pkg: Path, state: dict, since: str | None = None, *, closi
             role = "reviewer"
         else:
             role = "main"
-        return _phase_for(at, role, windows, prepared, accepted)
+        return _phase_for(at, role, windows, prepared, accepted,
+                          sid if state["mode"] == "increment" else None)
 
     return {
         "execution_id": state["execution_id"], "mode": state["mode"], "status": state["status"],
@@ -416,7 +525,7 @@ def collect(ctx: Ctx, pkg: Path, state: dict, since: str | None = None, *, closi
                    "accepted_at": accepted.isoformat() if accepted else None,
                    "acceptance_boundary": boundary},
         "duration_seconds": int((end - created).total_seconds()) if created else None,
-        "workflow": _workflow_stats(state),
+        "workflow": _workflow_stats(state, windows, start, end, accepted),
         **_collect_usage(ctx, registered, start, end, accepted, phase_for, coverage),
     }
 
