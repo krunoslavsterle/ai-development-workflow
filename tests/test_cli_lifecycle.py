@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import yaml
+
 from cli_fixture import InstalledCliTestCase, checked, diagnostics, run
 from test_cli_next import IncrementFixture
 
@@ -75,12 +77,61 @@ class LifecycleTests(IncrementFixture, InstalledCliTestCase):
         self.assertEqual(brief["base_commit"], integrated["commit"])
         self.assertNotEqual(first["worktree"], brief["worktree"])
 
-    def test_recovery_checkpoints_exact_candidate_once_after_git_advance(self):
-        execution_id, package = self.start_parallel()
+    def start_gate_fixture(self, *, audit=False):
+        config_path = self.project / ".ai-framework/project.yaml"
+        config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        config["workflow"]["reviewer_runs_validation"] = audit
+        steps = [{"name": "build", "owner": "worker", "run": ["bash", "-c", 'exit "${BUILD_EXIT:-0}"']}]
+        if audit:
+            steps.append({"name": "audit", "owner": "reviewer", "required": True,
+                          "run": ["bash", "-c", 'exit "${AUDIT_EXIT:-0}"']})
+        config["validation"]["profiles"]["default"]["steps"] = steps
+        self.write_yaml(config_path, config)
+        execution_id, package = self._increment("INC-GATE", [
+            self._task("F", "Contract", ["src/contract.txt"], {}, checks=[step["name"] for step in steps]),
+        ])
+        self.aidf("prepare", execution_id)
+        self.aidf("package", execution_id, "start")
         brief = self.reserve(execution_id, "F")
         self.bind_worker(execution_id, brief, "W")
         worker = self.worker_commit(brief, "src/contract.txt")
-        self.validation_receipt(package, "F", brief["cwd"], attempt=1)
+        self.aidf("run-validation", execution_id, "F", "--attempt", "1", "--step", "build")
+        return execution_id, package, worker
+
+    def test_submit_requires_latest_assigned_reviewer_check(self):
+        execution_id, package, worker = self.start_gate_fixture(audit=True)
+        self.env["AUDIT_EXIT"] = "17"
+        _, failed = self.aidf("run-validation", execution_id, "F", "--attempt", "1", "--step", "audit",
+                              expected_code=1)
+        self.assertEqual((failed["commit"], failed["steps"][0]["exit_code"]), (worker, 17))
+        _, refused = self.aidf("task", execution_id, "F", "submit", "--attempt", "1", expected_code=1)
+        self.assertTrue(any("audit" in issue and "latest: failed" in issue for issue in refused["unmet"]))
+        self.assertEqual(self.read_state(package)["tasks"]["F"]["phase"], "running")
+        del self.env["AUDIT_EXIT"]
+        self.aidf("run-validation", execution_id, "F", "--attempt", "1", "--step", "audit")
+        self.aidf("task", execution_id, "F", "submit", "--attempt", "1")
+        self.aidf("task", execution_id, "F", "integrate", "--attempt", "1")
+
+    def test_integrate_refuses_failed_rerun_on_submitted_worker_commit(self):
+        execution_id, package, worker = self.start_gate_fixture()
+        self.aidf("task", execution_id, "F", "submit", "--attempt", "1")
+        self.env["BUILD_EXIT"] = "19"
+        _, failed = self.aidf("run-validation", execution_id, "F", "--attempt", "1", "--step", "build",
+                              expected_code=1)
+        self.assertEqual((failed["commit"], failed["steps"][0]["exit_code"]), (worker, 19))
+        observed = self.read_state(package)
+        _, refused = self.aidf("task", execution_id, "F", "integrate", "--attempt", "1", expected_code=1)
+        self.assertTrue(any("build" in issue and "latest: failed" in issue for issue in refused["unmet"]))
+        self.assertEqual(self.read_state(package), observed)
+        self.assertIsNone(observed["integration"]["intent"])
+        root = Path(observed["integration"]["worktree"])
+        self.assertEqual(checked(root, self.env, "git", "rev-parse", "HEAD"), observed["integration"]["commit"])
+        del self.env["BUILD_EXIT"]
+        self.aidf("run-validation", execution_id, "F", "--attempt", "1", "--step", "build")
+        self.aidf("task", execution_id, "F", "integrate", "--attempt", "1")
+
+    def test_recovery_checkpoints_exact_candidate_once_after_git_advance(self):
+        execution_id, package, worker = self.start_gate_fixture()
         self.aidf("task", execution_id, "F", "submit", "--attempt", "1")
         fail_checkpoint = """
 import sys
@@ -104,6 +155,11 @@ with patch("aidf_lib.tasks._finish_intent", side_effect=RuntimeError("fixture st
         intent = state["integration"]["intent"]
         self.assertEqual(intent["status"], "pending")
         root = Path(state["integration"]["worktree"])
+        self.env["BUILD_EXIT"] = "19"
+        self.aidf("run-validation", execution_id, "F", "--attempt", "1", "--step", "build", expected_code=1)
+        _, refused = self.aidf("resume", execution_id, expected_code=1)
+        self.assertTrue(any("build" in issue and "latest: failed" in issue for issue in refused["details"]["unmet"]))
+        self.assertEqual(checked(root, self.env, "git", "rev-parse", "HEAD"), intent["before"])
         checked(root, self.env, "git", "merge", "--ff-only", intent["candidate_commit"])
         _, recovered = self.aidf("resume", execution_id)
         self.assertEqual(recovered["recovered_integration"]["commit"], intent["candidate_commit"])
@@ -114,6 +170,10 @@ with patch("aidf_lib.tasks._finish_intent", side_effect=RuntimeError("fixture st
         self.assertEqual(repeated["commit"], intent["candidate_commit"])
         events = self.read_state(package)["history"]
         self.assertEqual(sum(entry["event"] == "integrate" for entry in events), 1)
+        self.approve_candidate(package)
+        _, refused = self.aidf("package", execution_id, "await-acceptance", expected_code=1)
+        self.assertTrue(any("task F" in issue and "latest: failed" in issue for issue in refused["unmet"]))
+        self.assertEqual(self.aidf("next", execution_id)[1]["action"], "reopen-task")
 
     def test_submit_rejects_out_of_scope_history_and_stale_attempt(self):
         execution_id, package = self.start_parallel()

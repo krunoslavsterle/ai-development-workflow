@@ -21,7 +21,7 @@ from .models import spawn_parameters
 from .manifest import resolve_ref, validate_manifest
 from .state import (
     UNFINISHED, apply_package_transition, evidence_gate, invalidate_package_completion, load_state, mutate, new_state,
-    new_task_state, next_action_for, package_gate_steps, record, save_state, state_path, validate_state,
+    new_task_state, next_action_for, package_gate_steps, record, save_state, state_path, task_gate_steps, validate_state,
 )
 
 LOCK_NAME = ".writer.lock"
@@ -891,6 +891,29 @@ def pending_sync_ids(state: dict) -> list[str]:
     return [item["id"] for item in state["pending_sync"] if item["status"] == "pending"]
 
 
+def attempt_evidence_issues(ctx: Ctx, task: dict, route: dict, attempt: dict, commit: str, tree: str) -> list[str]:
+    steps = [step for step in task_gate_steps(ctx.cfg, task) if step["name"] in route["checks"]]
+    if not steps:
+        return []
+    if not commit or not tree:
+        return ["attempt has no committed validation target"]
+    return evidence_gate(task, task["validation_profile"], steps, tree, plan_revision=attempt["plan_revision"],
+                         commit=commit, attempt_id=attempt["attempt_id"])
+
+
+def integrated_attempt_issues(ctx: Ctx, state: dict, manifest: dict) -> dict[str, list[str]]:
+    issues = {}
+    for task_id, task in state["tasks"].items():
+        if task["phase"] != "integrated":
+            continue
+        attempt = next(a for a in task["attempt_history"] if a["attempt_id"] == task["current_attempt"])
+        unmet = attempt_evidence_issues(ctx, task, manifest["_resolved"][task_id], attempt,
+                                        attempt["worker_commit"], task["current_snapshot"])
+        if unmet:
+            issues[task_id] = unmet
+    return issues
+
+
 def package_gates(ctx: Ctx, state: dict, pkg: Path, mode: str, snapshot: str) -> list[str]:
     unmet = []
     terminal = "integrated" if mode == "increment" else "completed"
@@ -904,6 +927,9 @@ def package_gates(ctx: Ctx, state: dict, pkg: Path, mode: str, snapshot: str) ->
         return exc.details.get("issues") or [exc.message]
     unmet.extend(issue for issue in (completion_issue(state, snapshot), integration_review_issue(state, snapshot))
                  if issue)
+    if mode == "increment":
+        for task_id, issues in integrated_attempt_issues(ctx, state, manifest).items():
+            unmet.extend(f"task {task_id}: {issue}" for issue in issues)
     integration = state["integration"]
     profile, steps = package_gate_steps(ctx.cfg, state, manifest)
     if steps:

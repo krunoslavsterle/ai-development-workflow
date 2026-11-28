@@ -11,8 +11,9 @@ from .config import REASONING_LEVELS, is_worker, model_profile
 from .models import check_spawn_receipt, spawn_parameters
 from .manifest import PROJECT_PREFIX, owns_path, resolve_ref, validate_manifest
 from .packages import (
-    Ctx, _git_common_dir, check_slot_capacity, completion_issue, increment_head, integration_guard,
-    integration_review_issue, integration_worktree, load_prepared_plan, locate, pending_sync_ids,
+    Ctx, _git_common_dir, attempt_evidence_issues, check_slot_capacity, completion_issue, increment_head,
+    integrated_attempt_issues, integration_guard, integration_review_issue, integration_worktree,
+    load_prepared_plan, locate, pending_sync_ids,
     plan_issues, project_session_active, read_writer, require_state_revision, require_writer,
     slot_guard, validation_guard,
 )
@@ -24,6 +25,8 @@ from .state import (
     FAILURE_CAUSES, TASK_EVENTS, check_package_running, evidence_gate, guard_phase, has_validation_finding, invalidate_package_completion, latest_review,
     load_state, missing_validation, mutate, next_action_for, package_gate_steps, record, review_required, set_phase, task_gate_steps,
 )
+
+from .validation import bound_validation_guard
 
 IN_PROGRESS = ("implementing", "awaiting_review", "reviewing", "changes_requested", "fixing", "validating")
 
@@ -236,6 +239,9 @@ def _next_increment(ctx: Ctx, pkg: Path, state: dict, manifest: dict, show_all: 
 
 def _next_increment_package(ctx: Ctx, pkg: Path, state: dict, manifest: dict) -> dict:
     head = increment_head(ctx, pkg, state)
+    if unsuccessful := integrated_attempt_issues(ctx, state, manifest):
+        action = "reopen-package" if state["status"] == "awaiting_acceptance" else "reopen-task"
+        return {"action": action, "unmet": unsuccessful}
     integration = state["integration"]
     profile, steps = package_gate_steps(ctx.cfg, state, manifest)
     current = {"evidence": [entry for entry in integration["evidence"]
@@ -643,8 +649,7 @@ def _submit_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: dic
     task = observed["tasks"][task_id]
     evidence = [entry for entry in task["evidence"] if entry.get("attempt_id") == attempt["attempt_id"]
                 and entry.get("plan_revision") == attempt["plan_revision"] and entry.get("commit") == head]
-    steps = [step for step in rt["validation_steps"] if step["owner"] in ("worker", "orchestrator")]
-    unmet = evidence_gate({"evidence": evidence}, task["validation_profile"], steps, tree)
+    unmet = attempt_evidence_issues(ctx, task, rt, attempt, head, tree)
     if unmet:
         raise AidfError("attempt checks are not satisfied", unmet=unmet)
     with mutate(pkg) as state:
@@ -662,7 +667,16 @@ def _submit_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: dic
             "worker_commit": head, "tree": tree, "result_ref": str(result), "evidence_refs": refs}
 
 
-def _finish_intent(ctx: Ctx, pkg: Path, observed: dict) -> dict:
+def _finish_intent(ctx: Ctx, pkg: Path, intent: dict) -> dict:
+    root = _attempt_path(pkg, intent["task_id"], intent["attempt_id"])
+    with bound_validation_guard(pkg, root):
+        current = load_state(pkg)
+        if current["integration"]["intent"] != intent:
+            raise AidfError("integration intent changed before recovery; retry with the recorded candidate")
+        return _apply_intent(ctx, pkg, current)
+
+
+def _apply_intent(ctx: Ctx, pkg: Path, observed: dict) -> dict:
     intent = observed["integration"]["intent"]
     root = integration_worktree(pkg)
     if _git_common_dir(root) != _git_common_dir(ctx.root):
@@ -681,9 +695,19 @@ def _finish_intent(ctx: Ctx, pkg: Path, observed: dict) -> dict:
     parents = gitops.git(ctx.root, "rev-list", "--parents", "-n", "1", candidate).split()[1:]
     if parents != [intent["before"], intent["worker_commit"]]:
         raise AidfError("stored integration candidate does not match the recorded ancestry")
-    gitops.advance_integration(root, branch=intent["branch"], before=intent["before"], candidate_commit=candidate)
     task_id = intent["task_id"]
     number = intent["attempt_id"]
+    if inspection == "pending":
+        attempt = _current_attempt(observed, task_id, number)
+        worker_root, head = _attempt_checkout(ctx, pkg, attempt)
+        if head != intent["worker_commit"]:
+            raise AidfError("worker HEAD changed after the integration intent was recorded")
+        route = load_prepared_plan(ctx, pkg, "increment", observed)["_resolved"][task_id]
+        worker_tree = gitops.git(worker_root, "rev-parse", f"{head}^{{tree}}").strip()
+        unmet = attempt_evidence_issues(ctx, observed["tasks"][task_id], route, attempt, head, worker_tree)
+        if unmet:
+            raise AidfError("attempt checks are not satisfied", unmet=unmet)
+    gitops.advance_integration(root, branch=intent["branch"], before=intent["before"], candidate_commit=candidate)
     with mutate(pkg) as state:
         integration = state["integration"]
         if integration["intent"] != intent or state["plan_revision"] != intent["plan_revision"]:
@@ -709,7 +733,7 @@ def _integrate_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: 
     attempt = _require_attempt(observed, task_id, opts.get("attempt"))
     intent = observed["integration"]["intent"]
     if intent and intent["status"] == "pending":
-        recovered = _finish_intent(ctx, pkg, observed)
+        recovered = _finish_intent(ctx, pkg, intent)
         if recovered["task"] == task_id:
             return recovered
         observed = load_state(pkg)
@@ -717,8 +741,18 @@ def _integrate_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: 
         return {"task": task_id, "phase": "integrated", "attempt": attempt["attempt_id"],
                 "commit": attempt["integration_commit"], "tree": attempt["integration_tree"],
                 "worker_commit": attempt["worker_commit"]}
+    root = _attempt_path(pkg, task_id, attempt["attempt_id"])
+    with bound_validation_guard(pkg, root):
+        current = load_state(pkg)
+        intended = _prepare_attempt_merge(ctx, pkg, current, task_id, rt, attempt["attempt_id"])
+    return _finish_intent(ctx, pkg, intended)
+
+
+def _prepare_attempt_merge(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: dict, number: int) -> dict:
     check_package_running(observed, "integrate")
-    guard_phase(task_id, observed["tasks"][task_id], "integrate")
+    task = observed["tasks"][task_id]
+    guard_phase(task_id, task, "integrate")
+    attempt = _current_attempt(observed, task_id, number)
     before = increment_head(ctx, pkg, observed)
     worker = attempt["worker_commit"]
     root, head = _attempt_checkout(ctx, pkg, attempt)
@@ -728,6 +762,10 @@ def _integrate_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: 
     if not result.is_file() or sha256_file(result) != attempt.get("result_sha256"):
         raise AidfError("submitted result changed after submit", result_ref=str(result))
     _attempt_diff(root, attempt["base_commit"], worker, rt)
+    worker_tree = gitops.git(root, "rev-parse", f"{worker}^{{tree}}").strip()
+    unmet = attempt_evidence_issues(ctx, task, rt, attempt, worker, worker_tree)
+    if unmet:
+        raise AidfError("attempt checks are not satisfied", unmet=unmet)
     try:
         candidate = gitops.prepare_merge(ctx.root, before=before, worker_commit=worker,
                                          scratch_path=safe_join(pkg, "execution/merge-scratch"))
@@ -752,7 +790,7 @@ def _integrate_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: 
         state["integration"]["intent"] = intent
         record(state, "integration-intent", task_id, attempt_id=attempt["attempt_id"], before=before,
                worker_commit=worker, candidate_commit=candidate, candidate_tree=tree)
-    return _finish_intent(ctx, pkg, {**observed, "integration": {**observed["integration"], "intent": intent}})
+    return intent
 
 
 def _block_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, event: str, opts: dict) -> dict:
@@ -820,7 +858,10 @@ def _increment_task_event(ctx: Ctx, pkg: Path, execution_id: str, task_ids: list
         if event in ("start", "fix-start"):
             result = _reserve_increment(ctx, pkg, observed, task_id, rt, manifest, event, opts)
         elif event == "submit":
-            result = _submit_increment(ctx, pkg, observed, task_id, rt, opts)
+            attempt = _require_attempt(observed, task_id, opts.get("attempt"))
+            root = _attempt_path(pkg, task_id, attempt["attempt_id"])
+            with bound_validation_guard(pkg, root):
+                result = _submit_increment(ctx, pkg, load_state(pkg), task_id, rt, opts)
         elif event == "integrate":
             result = _integrate_increment(ctx, pkg, observed, task_id, rt, opts)
         elif event == "reopen":
@@ -1541,7 +1582,7 @@ def _resume_increment(ctx: Ctx, pkg: Path, observed: dict) -> dict:
             intent = observed["integration"]["intent"]
             if intent and intent["status"] == "pending":
                 require_writer(ctx, execution_id)
-                output["recovered_integration"] = _finish_intent(ctx, pkg, observed)
+                output["recovered_integration"] = _finish_intent(ctx, pkg, intent)
                 observed = load_state(pkg)
             if observed["integration"]["commit"]:
                 output["head"] = increment_head(ctx, pkg, observed)

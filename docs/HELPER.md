@@ -24,7 +24,7 @@ Requires Python 3.11+ and PyYAML. Wrapper scripts: `prepare-execution.sh`,
 | `task <exec> [<task>[,<task>]] <event>` | task transition (below) |
 | `session <exec> --task T --role worker\|reviewer --id ID [--model --reasoning]` / `--close ID` | session mapping |
 | `package <exec> start\|pause\|resume\|block\|await-acceptance\|accept\|reopen` | package lifecycle |
-| `integration <exec> start\|pass\|fail [--findings]` | integration review |
+| `integration <exec> start\|pass\|fail\|reconcile [--findings]` | integration review |
 | `sync <exec> add\|done\|list` | documentation sync records |
 | `snapshot [<exec> [<task>]]` | current snapshot; drift since submission |
 | `diff <exec> [<task>] [--from --to] [--patch]` | task-scoped changed files / patch file |
@@ -56,7 +56,11 @@ Supply `--runtime-limit N --open-sessions M` together when the runtime reports i
 
 The worker result begins with YAML fields `execution_id`, `plan_revision` as a string, `task_id`, `attempt_id` as an integer, and `worker_commit` as the full commit ID. Use a distinct empty worker commit for a no-change result.
 
+Submit and integrate require the latest passing result for each assigned required worker or orchestrator check. If `workflow.reviewer_runs_validation` is enabled, they also require assigned reviewer checks. Run them against the committed attempt with `run-validation <exec> T --attempt N --owner reviewer`. A later failure on the same attempt blocks integration even after successful submit. Recover any already-advanced Git checkpoint before reopening the task to resolve a failed gate.
+
 For final validation use `run-validation <exec> --integration --candidate SHA`. Start review with `integration <exec> start` and register its reviewer using `session <exec> --role integration-reviewer --id ID --review-id REVIEW`. Closeout requires final APPROVED, passing evidence and any required acceptance on the same integration candidate, plus completed sync records.
+
+For an interrupted Increment review, confirm any bound reviewer has stopped. Run `integration <exec> reconcile --review-id REVIEW --reviewer-stopped --reason REASON` with `--session ID` when the round has a bound reviewer. Then start a new round for the current candidate.
 
 ## Standalone task events
 
