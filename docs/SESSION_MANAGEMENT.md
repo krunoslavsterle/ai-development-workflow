@@ -40,13 +40,43 @@ Implement task T03 of INC-001. Brief:
 
 ```text
 Resolve findings R01-F01 and R01-F02 from
-.agent-work/increments/INC-001/execution/reviews/T03-R01.md for task T03.
+the integration review artifact for the new T03 attempt.
 ```
 
 Returns are short YAML blocks (see implement-task and review-task skills); details are in
 result and review files, which the orchestrator never retells.
 
-## Worker reuse
+## Increment worker reuse and recovery
+
+The project shares a slot lock across its Git worktrees. Reservations, active
+workers, active fix workers and open reviews count toward the project limit.
+Idle sessions still count against the runtime's open-session limit. Supply the
+confirmed runtime cap and open-session count using `--runtime-limit` and `--open-sessions`.
+Use `--reuse-session ID` only after confirming the writer is idle and that the
+runtime can assign the session the new checkout. Record its confirmed new cwd
+on registration. The helper also checks the recorded profile, plan and context.
+
+A repeated `start` returns the same reservation and asks for runtime
+reconciliation. Confirm the attempt marker, session and cwd with the runtime.
+Recognize an existing verified assignment through `session`; an unknown spawn
+retains the slot. If the runtime confirms the writer is gone or never started,
+block or unblock the attempt with `--writer-stopped`, then start a fresh attempt.
+The prior branch, committed and uncommitted changes, and artifact references
+stay available. `checkpoint` writes an attempt-specific snapshot of the
+handoff and current branch, HEAD and local paths.
+
+Use `aidf resume <exec>` to inspect the recorded attempts and finish a pending
+integration. It can advance a clean checkout from the saved previous HEAD
+or checkpoint the exact candidate already present. A divergent HEAD or dirty
+integration checkout blocks recovery. The package's pause prevents fresh
+reservations while retaining attempts.
+
+Increment lock order is project slots, checkout writer guard where required,
+integration branch where required, then short package-state writes. Git and
+external runtime or validation calls never require the package-state lock.
+Standalone keeps its writer and validation lock ordering.
+
+## Standalone worker reuse
 
 For related tasks, `next` and `start` use the same reuse check. The workstream and
 agent must match, and explicit model and reasoning requirements must match recorded
@@ -81,7 +111,7 @@ The CLI trusts the ID supplied by the orchestrator. The session bound to a round
 is retained even if the active session is closed. To replace a reviewer, restart
 the review after resubmission or start a new integration round.
 
-## Checkpoints
+## Standalone checkpoints
 
 The execution state is saved atomically after every transition. For a fresh session,
 `aidf checkpoint <exec> <task>` writes `execution/checkpoints/<task>.yaml` with phase,
@@ -89,7 +119,7 @@ result/review references, outstanding findings, attempts, snapshot, touched file
 action. Give the new session the checkpoint path plus the task brief. `block` and `escalate`
 write a checkpoint automatically.
 
-## Resume after interruption
+## Standalone resume after interruption
 
 `aidf resume <exec>`:
 

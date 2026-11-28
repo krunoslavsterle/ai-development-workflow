@@ -59,3 +59,12 @@ def spawn_parameters(ctx: Ctx, agent: str, reasoning: str) -> dict:
     if notes:
         params["notes"] = notes
     return params
+
+
+def check_spawn_receipt(spawn: dict, model: str | None, reasoning: str | None) -> None:
+    """Verify that the actual runtime assignment satisfies the reserved profile."""
+    for key, actual in (("model", model), ("reasoning_effort", reasoning)):
+        expected = spawn.get(key)
+        if expected is not None and actual != expected:
+            raise AidfError(f"reported {key} differs from the reserved worker profile",
+                            expected=expected, actual=actual)

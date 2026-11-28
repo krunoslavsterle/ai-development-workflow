@@ -70,3 +70,10 @@ e.g. `codex -m <model> -c model_reasoning_effort="low"` for an economical orches
 `aidf task <exec> <task> escalate --worker worker-strong [--reasoning high] --reason ...`
 switches the assignment for the remaining attempts, clears the worker session and writes a
 checkpoint. Retry budget and attempt counters are kept.
+
+
+For Increment execution, the reservation records the effective worker profile.
+Supply the confirmed model and reasoning with the worker's session registration.
+The helper rejects receipts that differ from an explicit profile. Request
+an idle session only when the runtime can confirm its identity, accept the
+assigned checkout, and preserve the compatible context.

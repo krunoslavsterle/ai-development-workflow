@@ -355,7 +355,10 @@ def validate_package(ctx: Ctx, execution_id: str, *, draft: bool = False) -> dic
 
 
 def prepare(ctx: Ctx, execution_id: str, refresh: bool) -> dict:
-    with writer_guard(ctx):
+    _, mode = locate(ctx, execution_id)
+    with (slot_guard(ctx) if mode == "increment" else nullcontext()), writer_guard(ctx), (
+        integration_guard(ctx, execution_id) if mode == "increment" else nullcontext()
+    ):
         return _prepare(ctx, execution_id, refresh)
 
 
@@ -403,6 +406,17 @@ def _prepare(ctx: Ctx, execution_id: str, refresh: bool) -> dict:
         if new_rev != state["plan_revision"] and state["approval"]["required"] \
                 and source.get("approval_ref") == state["approval"]["ref"]:
             raise AidfError("record the approval reference for the new plan revision")
+        if mode == "increment" and (inputs_changed or new_rev != state["plan_revision"]):
+            intent = state["integration"]["intent"]
+            if intent and intent["status"] == "pending":
+                raise AidfError("reconcile the pending integration before refreshing the plan")
+            if _count_slots(state):
+                raise AidfError("reconcile open worker and reviewer assignments before refreshing the plan")
+            if state["integration"]["commit"] and base != state["base_commit"]:
+                raise AidfError("cannot replace the approved baseline of a started increment")
+            affected.update(tid for tid, task in state["tasks"].items() if task["phase"] == "implemented")
+            if state["status"] == "awaiting_acceptance":
+                require_writer(ctx, execution_id)
         # A changed prerequisite also invalidates work already relying on it.
         while True:
             dependents = {task_id for task_id, rt in resolved.items()
@@ -411,7 +425,7 @@ def _prepare(ctx: Ctx, execution_id: str, refresh: bool) -> dict:
                 break
             affected.update(dependents)
         for task_id in state["tasks"].keys() - resolved.keys():
-            if state["tasks"][task_id]["phase"] != "pending":
+            if state["tasks"][task_id]["phase"] != "pending" or state["tasks"][task_id]["attempt_history"]:
                 raise AidfError(f"task {task_id} was removed from the plan but has execution progress")
             del state["tasks"][task_id]
             changes["removed"].append(task_id)
@@ -436,9 +450,13 @@ def _prepare(ctx: Ctx, execution_id: str, refresh: bool) -> dict:
                 task["spec_sha256"] = hashes[task_id]
                 if task["phase"] != "pending":
                     previous = task["phase"]
-                    task["phase"] = "changes_requested" if task["current_snapshot"] else "pending"
-                    task.update(completed_at=None, blocker=None, resume_phase=None,
-                                last_reviewed_snapshot=None, evidence=[], outstanding_findings=[])
+                    if mode == "increment":
+                        task["phase"] = "fix-needed" if task["integration_commit"] else "pending"
+                        task.update(completed_at=None, blocker=None, resume_phase=None)
+                    else:
+                        task["phase"] = "changes_requested" if task["current_snapshot"] else "pending"
+                        task.update(completed_at=None, blocker=None, resume_phase=None,
+                                    last_reviewed_snapshot=None, evidence=[], outstanding_findings=[])
                     if task["reviews"] and task["reviews"][-1]["verdict"] is None:
                         task["reviews"][-1].update(verdict="ABORTED", finished_at=now_iso())
                     task["next_action"] = next_action_for(task)
@@ -447,9 +465,17 @@ def _prepare(ctx: Ctx, execution_id: str, refresh: bool) -> dict:
             task["plan_contract_sha256"] = contracts[task_id]
             task["context_identities"] = rt["context_identities"]
         if inputs_changed or new_rev != state["plan_revision"]:
-            invalidate_package_completion(state, keep_snapshot=not (changes["reopened"] or changes["added"]))
+            keep_snapshot = not (changes["reopened"] or changes["added"])
+            if mode == "increment":
+                previous_evidence = state["integration"]["evidence"]
+                outstanding = state["integration"]["outstanding_findings"]
+                invalidate_package_completion(state, keep_snapshot=keep_snapshot)
+                state["integration"].update(evidence=previous_evidence, outstanding_findings=outstanding)
+            else:
+                invalidate_package_completion(state, keep_snapshot=keep_snapshot)
             if state["status"] == "awaiting_acceptance":
-                acquire_writer(ctx, execution_id)
+                if mode != "increment":
+                    acquire_writer(ctx, execution_id)
                 apply_package_transition(state, "reopen", ("awaiting_acceptance",), "running",
                                          reason=f"plan revision {new_rev}")
                 state["next_action"] = "aidf next"
@@ -551,11 +577,207 @@ def detect_conflicts(ctx: Ctx, execution_id: str) -> list[dict]:
     return conflicts
 
 
+# --------------------------------------------------------------------------- increment coordination
+
+def _git_common_dir(root: Path) -> Path:
+    return Path(gitops.git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+
+
+def slot_guard(ctx: Ctx):
+    return file_lock(_git_common_dir(ctx.root) / "aidf-locks" / "slots.lock")
+
+
+def integration_guard(ctx: Ctx, execution_id: str):
+    ensure_id(execution_id)
+    return file_lock(_git_common_dir(ctx.root) / "aidf-locks" / f"{execution_id}.integration.lock")
+
+
+def integration_worktree(pkg: Path) -> Path:
+    return safe_join(pkg, "execution/worktrees/integration")
+
+
+def _project_packages(ctx: Ctx):
+    entries = gitops.git(ctx.root, "worktree", "list", "--porcelain", "-z").split("\0")
+    for entry in entries:
+        if not entry.startswith("worktree "):
+            continue
+        root = Path(entry.removeprefix("worktree "))
+        # Generated checkouts carry source only; their canonical package is
+        # in the coordinating checkout that owns the enclosing workspace.
+        if not (root / ".ai-framework/project.yaml").is_file():
+            continue
+        if root == ctx.root:
+            peer = ctx
+        else:
+            try:
+                peer = make_ctx(root)
+            except AidfError as exc:
+                if not any(root.glob(".agent-work/*/*/execution/state.json")):
+                    continue
+                raise AidfError(f"cannot verify project slots in {root}: {exc.message}") from exc
+        for entry in list_packages(peer):
+            if entry["mode"] != "increment" or entry["status"] in ("draft", "completed"):
+                continue
+            yield peer, load_state(peer.root / entry["path"])
+
+
+def _count_slots(state: dict) -> int:
+    attempts = [a for task in state["tasks"].values() for a in task["attempt_history"]]
+    workers = sum(a["phase"] in ("reserved", "running") or a.get("writer_unconfirmed", False)
+                  for a in attempts)
+    reviewers = sum(r["verdict"] is None for r in state["integration"]["reviews"])
+    return workers + reviewers
+
+
+def check_slot_capacity(ctx: Ctx, state: dict, *, runtime_limit: int | None = None,
+                        open_sessions: int | None = None, reuse: bool = False) -> None:
+    if (runtime_limit is None) != (open_sessions is None):
+        raise AidfError("--runtime-limit and --open-sessions must be provided together")
+    if runtime_limit is not None and (runtime_limit < 1 or open_sessions < 0):
+        raise AidfError("runtime limit must be positive and open sessions cannot be negative")
+    peers = list(_project_packages(ctx))
+    capacity = min([ctx.cfg["execution"]["max_parallel_agents"],
+                    *(peer.cfg["execution"]["max_parallel_agents"] for peer, _ in peers)])
+    if runtime_limit is not None:
+        capacity = min(capacity, runtime_limit)
+    active = sum(_count_slots(package) for _, package in peers)
+    if active >= capacity:
+        raise AidfError("project agent slots are occupied", active=active, capacity=capacity)
+    if runtime_limit is not None and not reuse:
+        reserved = sum(
+            sum(a["phase"] == "reserved" and not a.get("reuse_session")
+                for task in package["tasks"].values() for a in task["attempt_history"])
+            + sum(r["verdict"] is None and not r.get("reviewer_session") for r in package["integration"]["reviews"])
+            for _, package in peers
+        )
+        if open_sessions + reserved >= runtime_limit:
+            raise AidfError("runtime sessions are occupied", open_sessions=open_sessions,
+                            pending_reservations=reserved, runtime_limit=runtime_limit)
+
+
+def project_session_active(ctx: Ctx, session_id: str, *, exclude_attempt: dict | None = None) -> bool:
+    return any(
+        any(any(a != exclude_attempt and session_id in (a.get("session_id"), a.get("reuse_session")) and
+                (a["phase"] in ("reserved", "running") or a.get("writer_unconfirmed"))
+                for a in task["attempt_history"]) for task in peer["tasks"].values())
+        or any(review.get("reviewer_session") == session_id and review["verdict"] is None
+               for review in peer["integration"]["reviews"])
+        for _, peer in _project_packages(ctx)
+    )
+
+
+def require_state_revision(state: dict, observed: dict) -> None:
+    if state["revision"] != observed["revision"] or state["plan_revision"] != observed["plan_revision"]:
+        raise AidfError("execution state changed during verification; retry the command")
+
+
+def increment_head(ctx: Ctx, pkg: Path, state: dict, *, clean: bool = True) -> str:
+    integration = state["integration"]
+    root = integration_worktree(pkg)
+    if integration.get("worktree", str(root)) != str(root) or not root.is_dir():
+        raise AidfError("integration worktree missing or mismatched", worktree=str(root))
+    branch = gitops.git(root, "branch", "--show-current").strip()
+    head = gitops.head_commit(root)
+    if (gitops.repo_toplevel(root) != root or _git_common_dir(root) != _git_common_dir(ctx.root)
+            or branch != integration["branch"] or head != integration["commit"]):
+        raise AidfError("integration worktree differs from its recorded branch or commit",
+                        worktree=str(root), branch=branch, head=head, expected=integration["commit"])
+    if gitops.git(root, "rev-parse", "HEAD^{tree}").strip() != integration["tree"]:
+        raise AidfError("integration tree differs from the recorded Git commit", worktree=str(root), head=head)
+    dirty = gitops.dirty_files(root) if clean else []
+    if dirty:
+        raise AidfError("integration worktree contains local changes", worktree=str(root), changes=dirty)
+    return head
+
+
+def _increment_package_event(ctx: Ctx, pkg: Path, execution_id: str, event: str,
+                             reason: str | None, next_action: str | None, ref: str | None,
+                             manual_checks: list[str] | None) -> dict:
+    with slot_guard(ctx), writer_guard(ctx), integration_guard(ctx, execution_id):
+        observed = load_state(pkg)
+        status_choices = {
+            "start": ("prepared",), "resume": ("paused", "blocked"), "pause": ("running",),
+            "block": ("running", "paused", "prepared"), "await-acceptance": ("running",),
+            "accept": ("awaiting_acceptance",), "reopen": ("awaiting_acceptance",),
+        }
+        if event not in status_choices or observed["status"] not in status_choices[event]:
+            raise AidfError(f"invalid package transition: package is '{observed['status']}' for '{event}'")
+        initializes_branch = event in ("start", "resume") and observed["integration"]["branch"] is None
+        if initializes_branch:
+            load_prepared_plan(ctx, pkg, "increment", observed)
+            if observed["approval"]["required"] and not observed["approval"].get("ref"):
+                raise AidfError("plan approval reference missing")
+            acquire_writer(ctx, execution_id)
+            branch = f"aidf/{execution_id}/integration"
+            root = integration_worktree(pkg)
+            base = observed["base_commit"]
+            gitops.ensure_worktree(ctx.root, path=root, branch=branch, base_commit=base)
+            tree = gitops.git(root, "rev-parse", "HEAD^{tree}").strip()
+            checkpoint = {"branch": branch, "commit": base, "tree": tree, "worktree": str(root)}
+        elif event == "resume":
+            load_prepared_plan(ctx, pkg, "increment", observed)
+        elif event == "block" and (not reason or not next_action):
+            raise AidfError("block requires --reason and --next-action")
+        elif event in ("await-acceptance", "accept"):
+            require_writer(ctx, execution_id)
+            head = increment_head(ctx, pkg, observed)
+            unmet = package_gates(ctx, observed, pkg, "increment", head)
+            if unmet:
+                raise AidfError("package gates not satisfied", unmet=unmet)
+        if event == "accept" and not ref:
+            raise AidfError("accept requires --ref (who/where acceptance was given)")
+        if event in ("resume", "reopen"):
+            acquire_writer(ctx, execution_id)
+        with mutate(pkg) as state:
+            require_state_revision(state, observed)
+            if event in ("start", "resume", "reopen"):
+                apply_package_transition(state, event, status_choices[event], "running", reason=reason)
+                state.update(next_action="aidf next", blocker=None)
+                if initializes_branch:
+                    state["integration"].update(checkpoint)
+                elif event == "reopen":
+                    state["acceptance"].update(ref=None, manual_checks=[], at=None, snapshot=None,
+                                               review_id=None, commit=None, tree=None,
+                                               plan_revision=None, evidence_refs=[])
+            elif event in ("pause", "block"):
+                apply_package_transition(state, event, status_choices[event],
+                                         "paused" if event == "pause" else "blocked", reason=reason)
+                state["next_action"] = next_action or "aidf package <id> resume"
+                if event == "block":
+                    state["blocker"] = {"reason": reason, "next_action": next_action, "at": now_iso()}
+            else:
+                if event == "await-acceptance":
+                    apply_package_transition(state, event, status_choices[event], "awaiting_acceptance", snapshot=head)
+                    state["next_action"] = "user acceptance (aidf package <id> accept --ref ...)"
+                else:
+                    integration = state["integration"]
+                    review = integration["reviews"][-1]
+                    evidence = [e["log_ref"] for e in integration["evidence"]
+                                if e.get("snapshot") == integration["tree"] and e.get("commit") == head
+                                and e.get("plan_revision") == state["plan_revision"]
+                                and e.get("status") == "passed" and e.get("log_ref")]
+                    state["acceptance"].update(ref=ref, manual_checks=manual_checks or [],
+                                               at=now_iso(precise=True), snapshot=head, review_id=review["id"],
+                                               commit=head, tree=integration["tree"],
+                                               plan_revision=state["plan_revision"], evidence_refs=evidence)
+                    record(state, "accept", None, ref=ref, snapshot=head, tree=integration["tree"])
+                    state["next_action"] = "closeout"
+            output = {"ok": True, "execution_id": execution_id, "status": state["status"]}
+            if event in ("await-acceptance", "accept"):
+                output["snapshot_ref"] = head
+        if event in ("pause", "block"):
+            release_writer(ctx, execution_id)
+        return output
+
+
 # --------------------------------------------------------------------------- package transitions
 
 def package_event(ctx: Ctx, execution_id: str, event: str, *, reason: str | None = None,
                   next_action: str | None = None, ref: str | None = None,
                   manual_checks: list[str] | None = None, allow_conflicts: bool = False) -> dict:
+    pkg, mode = locate(ctx, execution_id)
+    if mode == "increment":
+        return _increment_package_event(ctx, pkg, execution_id, event, reason, next_action, ref, manual_checks)
     with writer_guard(ctx), (validation_guard(ctx, execution_id) if event in ("accept", "await-acceptance") else nullcontext()):
         return _package_event(ctx, execution_id, event, reason, next_action, ref, manual_checks, allow_conflicts)
 
@@ -646,6 +868,16 @@ def completion_issue(state: dict, snapshot: str) -> str | None:
 
 def integration_review_issue(state: dict, snapshot: str) -> str | None:
     integration = state["integration"]
+    if state["mode"] == "increment":
+        last = integration["reviews"][-1] if integration["reviews"] else {}
+        if (last.get("superseded") or last.get("verdict") != "APPROVED"
+                or last.get("final") is not True or not last.get("reviewer_session")
+                or integration["outstanding_findings"]):
+            return "integration review has not approved the candidate"
+        if (last.get("target") != snapshot or last.get("tree") != integration["tree"]
+                or last.get("plan_revision") != state["plan_revision"]):
+            return "approved review differs from the current integration candidate"
+        return None
     if integration["review_required"]:
         last = integration["reviews"][-1] if integration["reviews"] else None
         if not last or last.get("superseded") or last.get("verdict") != "PASS":
@@ -661,7 +893,8 @@ def pending_sync_ids(state: dict) -> list[str]:
 
 def package_gates(ctx: Ctx, state: dict, pkg: Path, mode: str, snapshot: str) -> list[str]:
     unmet = []
-    unfinished = [tid for tid, t in state["tasks"].items() if t["phase"] != "completed"]
+    terminal = "integrated" if mode == "increment" else "completed"
+    unfinished = [tid for tid, t in state["tasks"].items() if t["phase"] != terminal]
     if unfinished:
         unmet.append(f"unfinished tasks: {', '.join(unfinished)}")
         return unmet
@@ -674,7 +907,12 @@ def package_gates(ctx: Ctx, state: dict, pkg: Path, mode: str, snapshot: str) ->
     integration = state["integration"]
     profile, steps = package_gate_steps(ctx.cfg, state, manifest)
     if steps:
-        unmet.extend(evidence_gate(integration, profile, steps, snapshot))
+        if mode == "increment":
+            current = [entry for entry in integration["evidence"] if entry.get("commit") == snapshot
+                       and entry.get("plan_revision") == state["plan_revision"]]
+            unmet.extend(evidence_gate({"evidence": current}, profile, steps, integration["tree"]))
+        else:
+            unmet.extend(evidence_gate(integration, profile, steps, snapshot))
     return unmet
 
 
@@ -715,8 +953,73 @@ def sync_event(ctx: Ctx, execution_id: str, action: str, *, item: str | None, ta
 # --------------------------------------------------------------------------- closeout / cleanup
 
 def closeout(ctx: Ctx, execution_id: str, architecture: str, note: str | None) -> dict:
+    pkg, mode = locate(ctx, execution_id)
+    if mode == "increment":
+        with slot_guard(ctx), writer_guard(ctx), integration_guard(ctx, execution_id):
+            return _close_increment(ctx, pkg, architecture, note)
     with writer_guard(ctx), validation_guard(ctx, execution_id):
         return _closeout(ctx, execution_id, architecture, note)
+
+
+def _close_increment(ctx: Ctx, pkg: Path, architecture: str, note: str | None) -> dict:
+    from . import metrics as metrics_mod
+
+    if architecture not in ("updated", "unchanged"):
+        raise AidfError("--architecture must be 'updated' or 'unchanged'")
+    observed = load_state(pkg)
+    execution_id = observed["execution_id"]
+    integration = observed["integration"]
+    if observed["status"] not in ("running", "awaiting_acceptance"):
+        raise AidfError("closeout requires a running or awaiting-acceptance increment")
+    require_writer(ctx, execution_id)
+    head = increment_head(ctx, pkg, observed)
+    unmet = package_gates(ctx, observed, pkg, "increment", head)
+    acceptance = observed["acceptance"]
+    if acceptance["required"]:
+        if observed["status"] != "awaiting_acceptance" or not acceptance["ref"]:
+            unmet.append("required acceptance has not been recorded (await-acceptance, then accept)")
+        elif (acceptance["commit"] != head or acceptance["tree"] != integration["tree"]
+              or acceptance["plan_revision"] != observed["plan_revision"]
+              or not integration["reviews"] or acceptance["review_id"] != integration["reviews"][-1]["id"]):
+            unmet.append("recorded acceptance differs from the current integration candidate")
+    pending = pending_sync_ids(observed)
+    if pending:
+        unmet.append(f"documentation synchronization pending: {', '.join(pending)}")
+    if _count_slots(observed):
+        unmet.append("worker and reviewer assignments must be reconciled before closeout")
+    if unmet:
+        raise AidfError("closeout gates not satisfied", unmet=unmet)
+    evidence_dir = safe_join(ctx.root, ctx.cfg["retention"]["evidence_dir"].rstrip("/"))
+    metrics_dir = safe_join(ctx.root, ctx.cfg["retention"]["metrics_dir"].rstrip("/"))
+    metrics = metrics_mod.collect(ctx, pkg, observed, closing=True)
+    metrics["status"] = "completed"
+    evidence_ref = retain_evidence(ctx, pkg, observed, evidence_dir, status="completed")
+    metrics_path = metrics_dir / f"{execution_id}.json"
+    atomic_write_json(metrics_path, metrics)
+    require_writer(ctx, execution_id)
+    increment_head(ctx, pkg, observed)
+    sessions = set()
+    with mutate(pkg) as state:
+        require_state_revision(state, observed)
+        for task in state["tasks"].values():
+            sessions.update(a["session_id"] for a in task["attempt_history"] if a["session_id"])
+        for entry in state["sessions"]["workstreams"].values():
+            entry["status"] = "closed"
+        for entry in state["sessions"]["other"]:
+            if entry["role"] == "integration-reviewer":
+                sessions.add(entry["session_id"])
+                entry["status"] = "closed"
+        previous = state["status"]
+        state["status"] = "completed"
+        state["closeout"] = {"at": now_iso(precise=True), "architecture": architecture, "note": note,
+                             "metrics_collected_at": metrics["collected_at"],
+                             "evidence_ref": evidence_ref, "metrics_ref": ctx.rel(metrics_path)}
+        state["next_action"] = "aidf cleanup <id>"
+        record(state, "closeout", None, previous, "completed", commit=head, tree=integration["tree"])
+    release_writer(ctx, execution_id)
+    return {"ok": True, "execution_id": execution_id, "status": "completed", "commit": head,
+            "evidence_ref": evidence_ref, "metrics_ref": ctx.rel(metrics_path),
+            "close_sessions": sorted(sessions), "next_action": f"aidf cleanup {execution_id}"}
 
 
 def _closeout(ctx: Ctx, execution_id: str, architecture: str, note: str | None) -> dict:
@@ -796,9 +1099,20 @@ def retain_evidence(ctx: Ctx, pkg: Path, state: dict, evidence_dir: Path, status
             src = safe_join(pkg, log_ref, allow_missing=False)
         except AidfError:
             continue
-        log_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, log_dir / src.name)
-        copied.append(ctx.rel(log_dir / src.name))
+        dest = safe_join(log_dir, log_ref.removeprefix("execution/logs/")) if state["mode"] == "increment" else log_dir / src.name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dest)
+        copied.append(ctx.rel(dest))
+    artifacts = []
+    if state["mode"] == "increment":
+        results = (a["result_ref"] for t in state["tasks"].values() for a in t["attempt_history"])
+        reviews = (r["ref"] for r in state["integration"]["reviews"] if r.get("ref"))
+        for ref in dict.fromkeys([*results, *reviews]):
+            if ref and (src := safe_join(pkg, ref)).is_file():
+                dest = safe_join(evidence_dir / execution_id, ref)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dest)
+                artifacts.append(ctx.rel(dest))
     summary = {
         "execution_id": execution_id,
         "mode": state["mode"],
@@ -811,7 +1125,8 @@ def retain_evidence(ctx: Ctx, pkg: Path, state: dict, evidence_dir: Path, status
         "acceptance": state["acceptance"],
         "retained_at": now_iso(),
         "sync": state["pending_sync"],
-        "integration": {"reviews": state["integration"]["reviews"], "evidence": state["integration"]["evidence"]},
+        "integration": state["integration"] if state["mode"] == "increment" else {
+            "reviews": state["integration"]["reviews"], "evidence": state["integration"]["evidence"]},
         "tasks": {
             task_id: {
                 "phase": t["phase"], "worker": t["worker"], "reviewer": t["reviewer"],
@@ -824,15 +1139,60 @@ def retain_evidence(ctx: Ctx, pkg: Path, state: dict, evidence_dir: Path, status
             } for task_id, t in state["tasks"].items()
         },
         "retained_logs": copied,
+        "retained_artifacts": artifacts,
     }
+    if state["mode"] == "increment":
+        for task_id, task in state["tasks"].items():
+            summary["tasks"][task_id].update(attempt_history=task["attempt_history"], evidence=task["evidence"],
+                                              integration_commit=task["integration_commit"],
+                                              integration_tree=task["integration_tree"])
     path = evidence_dir / f"{execution_id}.json"
     atomic_write_json(path, summary)
     return ctx.rel(path)
 
 
 def cleanup(ctx: Ctx, execution_id: str, *, abandon: bool, confirm: str | None) -> dict:
-    with writer_guard(ctx):
+    try:
+        _, mode = locate(ctx, execution_id)
+    except AidfError:
+        mode = None
+    with (slot_guard(ctx) if mode == "increment" else nullcontext()), writer_guard(ctx), (
+        integration_guard(ctx, execution_id) if mode == "increment" else nullcontext()
+    ):
         return _cleanup(ctx, execution_id, abandon=abandon, confirm=confirm)
+
+
+def _cleanup_worktrees(ctx: Ctx, pkg: Path, state: dict) -> list[Path]:
+    if _count_slots(state):
+        raise AidfError("refusing cleanup: reconcile active and unconfirmed sessions first")
+    integration = state["integration"]
+    intent = integration["intent"]
+    if intent and intent["status"] == "pending":
+        raise AidfError("refusing cleanup: reconcile the pending integration first")
+    worktrees = pkg / "execution/worktrees"
+    expected = {worktrees / f"{task_id}-{a['attempt_id']}": a["branch"]
+                for task_id, task in state["tasks"].items() for a in task["attempt_history"]}
+    if integration["branch"]:
+        expected[worktrees / "integration"] = integration["branch"]
+    if worktrees.is_symlink() or worktrees.resolve() != worktrees:
+        raise AidfError("refusing cleanup: the worktree container is symlinked")
+    unknown = sorted(str(path) for path in worktrees.iterdir() if path not in expected) if worktrees.exists() else []
+    if unknown:
+        raise AidfError("refusing cleanup: unrelated paths exist in the worktree container", paths=unknown)
+    registered = gitops.git(ctx.root, "worktree", "list", "--porcelain", "-z").split("\0")
+    unowned = [str(path) for item in registered if item.startswith("worktree ")
+               if (path := Path(item.removeprefix("worktree "))).is_relative_to(pkg) and path not in expected]
+    if unowned:
+        raise AidfError("refusing cleanup: unrecognized registered worktree beneath this package", paths=unowned)
+    existing = [path for path in expected if path.exists() or path.is_symlink()]
+    for path in existing:
+        if (path.is_symlink() or not path.is_dir() or gitops.repo_toplevel(path) != path
+                or _git_common_dir(path) != _git_common_dir(ctx.root)
+                or gitops.git(path, "branch", "--show-current").strip() != expected[path]):
+            raise AidfError("refusing cleanup: worktree identity differs", worktree=str(path))
+        if gitops.git(path, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching"):
+            raise AidfError("refusing cleanup: worktree contains local changes or files", worktree=str(path))
+    return existing
 
 
 def _cleanup(ctx: Ctx, execution_id: str, *, abandon: bool, confirm: str | None) -> dict:
@@ -856,6 +1216,7 @@ def _cleanup(ctx: Ctx, execution_id: str, *, abandon: bool, confirm: str | None)
     if state_path(pkg).is_file():
         state = load_state(pkg)
     status = state["status"] if state else "draft"
+    worktrees = []
     if not abandon:
         if status != "completed" or not state.get("closeout"):
             raise AidfError(f"refusing cleanup: package is '{status}'; only closed-out completed packages "
@@ -872,6 +1233,8 @@ def _cleanup(ctx: Ctx, execution_id: str, *, abandon: bool, confirm: str | None)
             raise AidfError("package is completed; use normal cleanup")
         if confirm != execution_id:
             raise AidfError("abandoning an unfinished package requires --confirm <execution-id>", report=report)
+        if mode == "increment" and state:
+            worktrees = _cleanup_worktrees(ctx, pkg, state)
         if state:
             evidence_dir = safe_join(ctx.root, ctx.cfg["retention"]["evidence_dir"].rstrip("/"))
             retain_evidence(ctx, pkg, state, evidence_dir, status="abandoned")
@@ -880,6 +1243,10 @@ def _cleanup(ctx: Ctx, execution_id: str, *, abandon: bool, confirm: str | None)
             metrics["status"] = "abandoned"
             atomic_write_json(safe_join(ctx.root, ctx.cfg["retention"]["metrics_dir"].rstrip("/"))
                               / f"{execution_id}.json", metrics)
+    if not abandon and mode == "increment" and state:
+        worktrees = _cleanup_worktrees(ctx, pkg, state)
+    for worktree in worktrees:
+        gitops.git(ctx.root, "worktree", "remove", "--", str(worktree))
     shutil.rmtree(pkg)
     release_writer(ctx, execution_id)
     return {"ok": True, "execution_id": execution_id, "removed": ctx.rel(pkg),

@@ -2,13 +2,17 @@
 
 import json
 import os
+from pathlib import Path
 
 import yaml
 
 from cli_fixture import InstalledCliTestCase, checked
 
 
-class CompletionSnapshotTests(InstalledCliTestCase):
+from test_cli_next import IncrementFixture
+
+
+class CompletionSnapshotTests(IncrementFixture, InstalledCliTestCase):
     def start_standalone(self):
         execution_id, package = self.standalone()
         self.aidf("prepare", execution_id)
@@ -88,23 +92,40 @@ class CompletionSnapshotTests(InstalledCliTestCase):
         execution_id, package = self.increment()
         self.aidf("prepare", execution_id)
         self.aidf("package", execution_id, "start")
-        first = self.finish_task(execution_id, "T01", content="first task\n")
-        self.write_artifact("between.txt", "between tasks\n")
-        final = self.finish_task(execution_id, "T02", content="second task\n")
-        self.assertNotEqual(first, final)
-        self.write_artifact(str((package / "execution/logs/late.log").relative_to(self.project)), "log\n")
-        (self.project / "generated").mkdir()
-        self.write_artifact("generated/output.txt", "generated after completion\n")
+        first_brief = self.reserve(execution_id, "T01")
+        first = self.submit_and_merge(execution_id, package, first_brief, "app.txt")
+        self.write_artifact("between.txt", "coordination checkout file\n")
+        final_brief = self.reserve(execution_id, "T02")
+        final = self.submit_and_merge(execution_id, package, final_brief, "src/endpoint.py")
+        self.assertNotEqual(first["commit"], final["commit"])
+        self.aidf("package", execution_id, "await-acceptance", expected_code=1)
+        self.approve_candidate(package)
+        root = Path(self.read_state(package)["integration"]["worktree"])
+        drift = root / "local.txt"
+        drift.write_text("unreviewed file\n", encoding="utf-8")
+        _, refused = self.aidf("package", execution_id, "await-acceptance", expected_code=1)
+        self.assertEqual(refused["changes"], ["local.txt"])
+        drift.unlink()
         self.aidf("package", execution_id, "await-acceptance")
         self.aidf("package", execution_id, "accept", "--ref", "fixture")
         _, closeout = self.aidf("closeout", execution_id, "--architecture", "unchanged")
         self.aidf("sync", execution_id, "add", "--item", "too late", expected_code=1)
+        dirty = Path(first_brief["cwd"]) / "local.txt"
+        dirty.write_text("unfinished local work\n", encoding="utf-8")
+        self.aidf("cleanup", execution_id, expected_code=1)
+        self.assertTrue(dirty.is_file())
+        dirty.unlink()
         self.aidf("cleanup", execution_id)
         self.assertTrue(closeout["evidence_ref"].startswith("artifacts/evidence/"))
+        self.assertTrue((self.project / "between.txt").is_file())
         retained = json.loads((self.project / closeout["evidence_ref"]).read_text(encoding="utf-8"))
-        self.assertEqual(retained["completion_snapshot"], final)
-        self.assertEqual(retained["tasks"]["T01"]["final_snapshot"], first)
-        self.assertTrue(retained["retained_logs"])
+        self.assertEqual(retained["completion_snapshot"], final["commit"])
+        self.assertEqual(retained["integration"]["tree"], final["tree"])
+        self.assertEqual(retained["tasks"]["T01"]["integration_commit"], first["commit"])
+        self.assertEqual(len(retained["retained_artifacts"]), 2)
+        self.assertTrue(all((self.project / ref).is_file() for ref in retained["retained_artifacts"]))
+        branches = checked(self.project, self.env, "git", "branch", "--list", "aidf/INC-007/*")
+        self.assertIn("aidf/INC-007/T01/1", branches)
 
     def test_older_completion_requires_reopening_instead_of_claiming_current_snapshot(self):
         execution_id, package = self.start_standalone()

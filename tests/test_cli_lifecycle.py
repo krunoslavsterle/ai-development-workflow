@@ -1,9 +1,12 @@
 """Baseline lifecycle contracts exercised through the installed CLI."""
 
-from cli_fixture import InstalledCliTestCase
+from pathlib import Path
+
+from cli_fixture import InstalledCliTestCase, checked, diagnostics, run
+from test_cli_next import IncrementFixture
 
 
-class LifecycleTests(InstalledCliTestCase):
+class LifecycleTests(IncrementFixture, InstalledCliTestCase):
     def validate_task(self, execution_id, *task):
         _, validation = self.aidf("run-validation", execution_id, *task)
         self.assertEqual(validation["status"], "passed")
@@ -62,20 +65,75 @@ class LifecycleTests(InstalledCliTestCase):
         _, refused = self.aidf("prepare", execution_id, expected_code=1)
         self.assertTrue(any("approval_ref" in reason for reason in refused["errors"]))
 
-    def test_increment_dependency_requires_completed_predecessor(self):
-        execution_id, _ = self.increment()
-        self.aidf("prepare", execution_id)
-        self.aidf("package", execution_id, "start")
-        _, refused = self.aidf("task", execution_id, "T02", "start", expected_code=1)
-        self.assertIn("unfinished dependencies: T01", refused["error"])
-        _, brief = self.aidf("task", execution_id, "T01", "start")
-        (self.project / "app.txt").write_text("first increment change\n", encoding="utf-8")
-        self.start_review(execution_id, brief, "T01")
-        self.aidf("task", execution_id, "T01", "review-pass")
-        self.validate_task(execution_id, "T01")
-        self.aidf("task", execution_id, "T01", "complete")
-        _, brief = self.aidf("task", execution_id, "T02", "start")
-        self.assertEqual(brief["task"], "T02")
+    def test_increment_dependency_requires_integrated_predecessor(self):
+        execution_id, package = self.start_parallel()
+        _, refused = self.aidf("task", execution_id, "A", "start", expected_code=1)
+        self.assertEqual(refused["waiting_for"], ["F"])
+        first = self.reserve(execution_id, "F")
+        integrated = self.submit_and_merge(execution_id, package, first, "src/contract.txt")
+        _, brief = self.aidf("task", execution_id, "A", "start")
+        self.assertEqual(brief["base_commit"], integrated["commit"])
+        self.assertNotEqual(first["worktree"], brief["worktree"])
+
+    def test_recovery_checkpoints_exact_candidate_once_after_git_advance(self):
+        execution_id, package = self.start_parallel()
+        brief = self.reserve(execution_id, "F")
+        self.bind_worker(execution_id, brief, "W")
+        worker = self.worker_commit(brief, "src/contract.txt")
+        self.validation_receipt(package, "F", brief["cwd"], attempt=1)
+        self.aidf("task", execution_id, "F", "submit", "--attempt", "1")
+        fail_checkpoint = """
+import sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, str(Path(".ai-framework/scripts").resolve()))
+from aidf_lib import tasks
+from aidf_lib.packages import make_ctx
+with patch("aidf_lib.tasks._finish_intent", side_effect=RuntimeError("fixture stop after intent")):
+    try:
+        tasks.task_event(make_ctx(Path.cwd()), sys.argv[1], ["F"], "integrate", {"attempt": 1})
+    except RuntimeError as exc:
+        if str(exc) != "fixture stop after intent":
+            raise
+    else:
+        raise AssertionError("expected interrupted intent")
+"""
+        call = run(self.project, self.env, "python", "-c", fail_checkpoint, execution_id)
+        self.assertEqual(call.returncode, 0, diagnostics(call))
+        state = self.read_state(package)
+        intent = state["integration"]["intent"]
+        self.assertEqual(intent["status"], "pending")
+        root = Path(state["integration"]["worktree"])
+        checked(root, self.env, "git", "merge", "--ff-only", intent["candidate_commit"])
+        _, recovered = self.aidf("resume", execution_id)
+        self.assertEqual(recovered["recovered_integration"]["commit"], intent["candidate_commit"])
+        self.assertEqual(checked(root, self.env, "git", "rev-parse", "HEAD^2"), worker)
+        _, second = self.aidf("resume", execution_id)
+        self.assertNotIn("recovered_integration", second)
+        _, repeated = self.aidf("task", execution_id, "F", "integrate", "--attempt", "1")
+        self.assertEqual(repeated["commit"], intent["candidate_commit"])
+        events = self.read_state(package)["history"]
+        self.assertEqual(sum(entry["event"] == "integrate" for entry in events), 1)
+
+    def test_submit_rejects_out_of_scope_history_and_stale_attempt(self):
+        execution_id, package = self.start_parallel()
+        first = self.reserve(execution_id, "F")
+        self.bind_worker(execution_id, first, "W1")
+        self.worker_commit(first, "outside.txt")
+        self.validation_receipt(package, "F", first["cwd"], attempt=1)
+        _, refused = self.aidf("task", execution_id, "F", "submit", "--attempt", "1", expected_code=1)
+        self.assertEqual(refused["paths"], ["outside.txt"])
+        self.aidf("task", execution_id, "F", "block", "--attempt", "1", "--reason", "scope",
+                  "--next-action", "replace writer", "--writer-stopped")
+        self.aidf("task", execution_id, "F", "unblock", "--attempt", "1")
+        second = self.reserve(execution_id, "F")
+        self.assertEqual(second["attempt"], 2)
+        state_path = package / "execution/state.json"
+        observed = state_path.read_bytes()
+        _, refused = self.aidf("task", execution_id, "F", "submit", "--attempt", "1", expected_code=1)
+        self.assertIn("stale", refused["error"])
+        self.assertEqual(state_path.read_bytes(), observed)
+        self.assertTrue((Path(first["cwd"]) / "outside.txt").exists())
 
     def test_cleanup_refuses_unfinished_package_and_wrong_abandon_confirmation(self):
         execution_id, package = self.standalone()
