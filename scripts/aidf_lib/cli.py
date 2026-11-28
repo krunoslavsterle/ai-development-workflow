@@ -123,8 +123,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     integ = sub.add_parser("integration", help="package-level integration review")
     integ.add_argument("execution_id")
-    integ.add_argument("action", choices=["start", "pass", "fail"])
+    integ.add_argument("action", choices=["start", "pass", "fail", "reconcile"])
     integ.add_argument("--findings")
+    integ.add_argument("--review-id")
+    integ.add_argument("--reviewer-stopped", action="store_true")
+    integ.add_argument("--reason")
+    integ.add_argument("--session", help="expected bound reviewer session ID")
     integ.add_argument("--runtime-limit", type=int)
     integ.add_argument("--open-sessions", type=int)
 
@@ -296,7 +300,9 @@ def dispatch(args) -> dict:
     if cmd == "integration":
         return integration_review(ctx, args.execution_id, args.action,
                                   {"findings": _csv(args.findings) if args.findings is not None else None,
-                                   "runtime_limit": args.runtime_limit, "open_sessions": args.open_sessions})
+                                   "runtime_limit": args.runtime_limit, "open_sessions": args.open_sessions,
+                                   "review_id": args.review_id, "reviewer_stopped": args.reviewer_stopped,
+                                   "reason": args.reason, "session": args.session})
     if cmd == "sync":
         return sync_event(ctx, args.execution_id, args.action, item=args.item, task=args.task,
                           sync_id=args.sync_id, ref=args.ref)

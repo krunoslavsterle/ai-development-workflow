@@ -69,7 +69,7 @@ with mutate(Path(pkg)) as state:
     for step in steps:
         if owner and step["owner"] != owner:
             continue
-        holder["evidence"].append({"profile": profile, "step": step["name"], "status": "passed",
+        holder["evidence"].append({"profile": profile, "step": step["name"], "status": "passed", "exit_code": 0,
                                    "step_sha256": validation_step_sha(step), "snapshot": tree,
                                    "commit": commit, "attempt_id": int(number) if number else None,
                                    "plan_revision": state["plan_revision"]})
