@@ -2,6 +2,13 @@
 
 All notable changes are documented here. The project follows semantic versioning.
 
+## [2.0.0-rc.3]
+
+- Pin the effective reviewer validation policy in the prepared plan. Changing the
+  policy requires an approved refresh.
+- Allow an unapplied merge intent to be cancelled after verifying the integration
+  branch still points to its saved base. Preserve the attempt and evidence for recovery.
+
 ## [2.0.0-rc.2]
 
 - Require passing evidence for assigned reviewer checks and recheck the latest required
