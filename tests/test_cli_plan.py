@@ -5,9 +5,10 @@ import json
 import yaml
 
 from cli_fixture import InstalledCliTestCase, checked, commit_repository
+from test_cli_next import IncrementFixture
 
 
-class PreparedPlanTests(InstalledCliTestCase):
+class PreparedPlanTests(IncrementFixture, InstalledCliTestCase):
     def test_draft_previews_effective_routing_and_final_checks_without_approval(self):
         execution_id, package = self.increment(approved=False)
         config_path = self.project / ".ai-framework/project.yaml"
@@ -109,28 +110,37 @@ class PreparedPlanTests(InstalledCliTestCase):
                     path.write_bytes(original)
         self.aidf("resume", execution_id)
 
-    def test_refresh_keeps_unaffected_task_completed(self):
+    def integrate_refresh_predecessor(self, execution_id, *, event="start"):
+        brief = self.reserve(execution_id, "T01", event=event)
+        attempt = str(brief["attempt"])
+        self.bind_worker(execution_id, brief, f"refresh-worker-{attempt}")
+        worker = self.worker_commit(brief, "app.txt")
+        self.aidf("run-validation", execution_id, "T01", "--attempt", attempt)
+        _, submitted = self.aidf("task", execution_id, "T01", "submit", "--attempt", attempt)
+        self.assertEqual(submitted["worker_commit"], worker)
+        _, integrated = self.aidf("task", execution_id, "T01", "integrate", "--attempt", attempt)
+        return brief, integrated
+
+    def test_refresh_keeps_unaffected_task_integrated(self):
         execution_id, package = self.increment()
         self.aidf("prepare", execution_id)
         self.aidf("package", execution_id, "start")
-        _, brief = self.aidf("task", execution_id, "T01", "start")
-        self.write_artifact("app.txt", "first increment change\n")
-        self.write_artifact(brief["result_ref"], "# Worker result\n")
-        self.aidf("session", execution_id, "--task", "T01", "--role", "worker", "--id", "fixture-worker")
-        self.aidf("task", execution_id, "T01", "submit")
-        _, review = self.aidf("task", execution_id, "T01", "review-start")
-        self.aidf("session", execution_id, "--task", "T01", "--role", "reviewer", "--id", "fixture-reviewer")
-        self.write_review(review)
-        self.aidf("task", execution_id, "T01", "review-pass")
-        self.aidf("run-validation", execution_id, "T01")
-        self.aidf("task", execution_id, "T01", "complete")
+        _, integrated = self.integrate_refresh_predecessor(execution_id)
+        predecessor = self.read_state(package)["tasks"]["T01"]
+
         with (package / "tasks/T02.md").open("a", encoding="utf-8") as spec:
             spec.write("\nRevised T02 only.\n")
         self.revise(package / "manifest.yaml")
         self.aidf("prepare", execution_id, "--refresh")
-        _, status = self.aidf("status", execution_id)
-        self.assertEqual(status["tasks"]["T01"]["phase"], "completed")
-        self.aidf("task", execution_id, "T02", "start")
+        state = self.read_state(package)
+        self.assertEqual(state["plan_revision"], "2")
+        self.assertEqual(state["tasks"]["T01"]["phase"], "integrated")
+        self.assertEqual(state["tasks"]["T01"]["attempt_history"], predecessor["attempt_history"])
+        self.assertEqual(state["tasks"]["T01"]["evidence"], predecessor["evidence"])
+
+        dependent = self.reserve(execution_id, "T02")
+        self.assertEqual(dependent["plan_revision"], "2")
+        self.assertEqual(dependent["base_commit"], integrated["commit"])
 
     def test_older_state_can_be_diagnosed_and_refreshed(self):
         execution_id, package = self.increment()
@@ -150,25 +160,29 @@ class PreparedPlanTests(InstalledCliTestCase):
         self.aidf("prepare", execution_id, "--refresh")
         self.aidf("package", execution_id, "start")
 
-    def test_overview_revision_reopens_completed_work(self):
+    def test_overview_revision_reopens_integrated_work(self):
         execution_id, package = self.increment()
         self.aidf("prepare", execution_id)
         self.aidf("package", execution_id, "start")
-        _, brief = self.aidf("task", execution_id, "T01", "start")
-        self.aidf("session", execution_id, "--task", "T01", "--role", "worker", "--id", "W")
-        self.write_artifact(brief["result_ref"], "Done")
-        self.aidf("task", execution_id, "T01", "submit")
-        _, review = self.aidf("task", execution_id, "T01", "review-start", "--session", "R")
-        self.write_review(review)
-        self.aidf("task", execution_id, "T01", "review-pass")
-        self.aidf("run-validation", execution_id, "T01")
-        self.aidf("task", execution_id, "T01", "complete")
-        with (package / "implementation-plan.md").open("a") as overview:
+        _, original = self.integrate_refresh_predecessor(execution_id)
+
+        with (package / "implementation-plan.md").open("a", encoding="utf-8") as overview:
             overview.write("New package requirement.")
         self.revise(package / "manifest.yaml")
         _, result = self.aidf("prepare", execution_id, "--refresh")
         self.assertEqual(result["changes"]["reopened"], ["T01"])
-        self.aidf("task", execution_id, "T02", "start", expected_code=1)
+        predecessor = self.read_state(package)["tasks"]["T01"]
+        self.assertEqual(predecessor["phase"], "fix-needed")
+        self.assertEqual(predecessor["integration_commit"], original["commit"])
+        _, refused = self.aidf("task", execution_id, "T02", "start", expected_code=1)
+        self.assertEqual(refused["waiting_for"], ["T01"])
+
+        brief, repaired = self.integrate_refresh_predecessor(execution_id, event="fix-start")
+        self.assertEqual((brief["attempt"], brief["plan_revision"], brief["base_commit"]),
+                         (2, "2", original["commit"]))
+        state = self.read_state(package)
+        self.assertEqual([entry["plan_revision"] for entry in state["tasks"]["T01"]["attempt_history"]], ["1", "2"])
+        self.assertEqual(self.reserve(execution_id, "T02")["base_commit"], repaired["commit"])
 
     def test_refresh_can_reduce_unused_budget(self):
         execution_id, package = self.increment()
