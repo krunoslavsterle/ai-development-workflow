@@ -6,13 +6,15 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from . import framework_version, gitops
-from .common import AidfError, atomic_write_text, dump, now_iso, safe_join
+from .common import AidfError, atomic_write_text, dump, now_iso, safe_join, sha256_file, split_front_matter
 from .config import REASONING_LEVELS, is_worker, model_profile
-from .models import spawn_parameters
-from .manifest import owns_path, resolve_ref, validate_manifest
+from .models import check_spawn_receipt, spawn_parameters
+from .manifest import PROJECT_PREFIX, owns_path, resolve_ref, validate_manifest
 from .packages import (
-    Ctx, completion_issue, integration_review_issue, load_prepared_plan,
-    locate, pending_sync_ids, plan_issues, read_writer, require_writer, validation_guard,
+    Ctx, _git_common_dir, check_slot_capacity, completion_issue, increment_head, integration_guard,
+    integration_review_issue, integration_worktree, load_prepared_plan, locate, pending_sync_ids,
+    plan_issues, project_session_active, read_writer, require_state_revision, require_writer,
+    slot_guard, validation_guard,
 )
 from .review import (
     _bind_reviewer, _read_review_result, _require_independent_reviewer,
@@ -75,7 +77,8 @@ def _worker_assignment(ctx: Ctx, state: dict, task_id: str, *, same_task: bool =
 
 def _deps_status(state: dict, task_id: str, manifest_resolved: dict | None) -> list[str]:
     deps = (manifest_resolved or {}).get(task_id, {}).get("depends_on", [])
-    return [d for d in deps if state["tasks"].get(d, {}).get("phase") != "completed"]
+    terminal = "integrated" if state["mode"] == "increment" else "completed"
+    return [d for d in deps if state["tasks"].get(d, {}).get("phase") != terminal]
 
 
 def _task_paths(ctx: Ctx, pkg: Path, rt: dict) -> dict:
@@ -120,6 +123,8 @@ def next_tasks(ctx: Ctx, execution_id: str, show_all: bool) -> dict:
     if state["status"] == "completed":
         return {**out, "action": "cleanup"}
     manifest = load_prepared_plan(ctx, pkg, mode, state)
+    if mode == "increment":
+        return _next_increment(ctx, pkg, state, manifest, show_all)
     resolved = manifest["_resolved"]
     if state["status"] in ("paused", "blocked", "prepared"):
         out["action"] = {"prepared": "aidf package <id> start", "paused": "aidf package <id> resume",
@@ -187,6 +192,73 @@ def next_tasks(ctx: Ctx, execution_id: str, show_all: bool) -> dict:
         return {**out, "action": "no task is actionable (check blockers/dependencies)"}
     out["next"] = actions if show_all else actions[0]
     return out
+
+
+def _next_increment(ctx: Ctx, pkg: Path, state: dict, manifest: dict, show_all: bool) -> dict:
+    out = {"ok": True, "execution_id": state["execution_id"], "status": state["status"]}
+    if state["status"] in ("prepared", "paused", "blocked"):
+        return {**out, "action": f"aidf package <id> {'start' if state['status'] == 'prepared' else 'resume'}",
+                "blocker": state["blocker"]}
+    intent = state["integration"]["intent"]
+    if intent and intent["status"] == "pending":
+        recovery = {"task": intent["task_id"], "attempt": intent["attempt_id"], "action": "recover-integration"}
+        return {**out, "next": [recovery] if show_all else recovery}
+    if all(task["phase"] == "integrated" for task in state["tasks"].values()):
+        return {**out, **_next_increment_package(ctx, pkg, state, manifest)}
+    actionable, waiting = [], []
+    for task_id in state["task_order"]:
+        task = state["tasks"][task_id]
+        phase = task["phase"]
+        entry = {"task": task_id, "phase": phase, "attempt": task["current_attempt"]}
+        if phase in ("pending", "fix-needed"):
+            deps = _deps_status(state, task_id, manifest["_resolved"])
+            if deps:
+                waiting.append({**entry, "action": "wait", "waiting_for": deps})
+                continue
+            entry.update(action="fix-start" if phase == "fix-needed" else "start",
+                         worker=task["worker"], reasoning=task["reasoning"],
+                         base_commit=state["integration"]["commit"])
+        elif phase in ("reserved", "running", "implemented", "blocked"):
+            entry.update(action={"reserved": "reconcile-session", "running": "submit",
+                                 "implemented": "integrate", "blocked": "unblock"}[phase])
+            if phase == "blocked":
+                entry["blocker"] = task["blocker"]
+        else:
+            continue
+        actionable.append(entry)
+    actions = actionable + waiting if show_all else actionable
+    if actions:
+        out["next"] = actions if show_all else actions[0]
+    else:
+        out["action"] = "no task is actionable (check blockers/dependencies)"
+    return out
+
+
+def _next_increment_package(ctx: Ctx, pkg: Path, state: dict, manifest: dict) -> dict:
+    head = increment_head(ctx, pkg, state)
+    integration = state["integration"]
+    profile, steps = package_gate_steps(ctx.cfg, state, manifest)
+    current = {"evidence": [entry for entry in integration["evidence"]
+                            if entry.get("commit") == head and entry.get("plan_revision") == state["plan_revision"]]}
+    missing = missing_validation(current, profile, steps, integration["tree"])
+    if missing:
+        return {"action": "integration-validation", "profile": profile, "candidate": head, "steps": missing}
+    if integration_review_issue(state, head):
+        latest = integration["reviews"][-1] if integration["reviews"] else {}
+        if latest.get("target") == head and latest.get("verdict") is None:
+            return {"action": "integration-review-verdict", "review_ref": latest["ref"]}
+        if latest.get("target") == head and latest.get("verdict") == "BLOCKED":
+            return {"action": "resolve-findings", "finding_ids": integration["outstanding_findings"]}
+        return {"action": "integration-review-start", "candidate": head}
+    if state["acceptance"]["required"]:
+        if state["status"] == "running":
+            return {"action": "await-acceptance", "snapshot_ref": head}
+        if state["acceptance"].get("commit") != head:
+            return {"action": "accept", "snapshot_ref": head}
+    pending = pending_sync_ids(state)
+    if pending:
+        return {"action": "sync", "pending_sync": pending}
+    return {"action": "closeout"}
 
 
 def _review_batches(resolved: dict) -> dict:
@@ -266,6 +338,14 @@ def task_info(ctx: Ctx, execution_id: str, task_id: str | None) -> dict:
     task = state["tasks"][task_id]
     rt = manifest["_resolved"][task_id]
     info = task_brief(ctx, pkg, mode, state, rt, task_id)
+    if mode == "increment":
+        attempt = next((a for a in task["attempt_history"] if a["attempt_id"] == task["current_attempt"]), None)
+        if attempt:
+            info.update(attempt=attempt["attempt_id"], worktree=attempt["worktree"], branch=attempt["branch"],
+                        base_commit=attempt["base_commit"],
+                        result_ref=str(safe_join(pkg, attempt["result_ref"])) if attempt["result_ref"] else None)
+        else:
+            info["result_ref"] = None
     info.update({
         "depends_on": rt["depends_on"],
         "waiting_for": _deps_status(state, task_id, manifest["_resolved"]),
@@ -286,9 +366,11 @@ def task_info(ctx: Ctx, execution_id: str, task_id: str | None) -> dict:
 def task_event(ctx: Ctx, execution_id: str, task_ids: list[str], event: str, opts: dict) -> dict:
     if event not in TASK_EVENTS:
         raise AidfError(f"unknown task event: {event}")
-    if event == "integrate":
-        raise AidfError("task integration is unavailable in this development build")
     pkg, mode = locate(ctx, execution_id)
+    if mode == "increment":
+        return _increment_task_event(ctx, pkg, execution_id, task_ids, event, opts)
+    if event == "integrate":
+        raise AidfError("standalone tasks use complete after review and validation")
     needs_writer = event in ("start", "submit", "resubmit", "fix-start", "complete", "review-start", "reopen")
     snapshot_needed = event in ("submit", "resubmit", "review-start", "review-pass", "review-fail", "complete")
     results = []
@@ -348,6 +430,416 @@ def task_event(ctx: Ctx, execution_id: str, task_ids: list[str], event: str, opt
     if len(results) == 1:
         return {"ok": True, "execution_id": execution_id, **results[0]}
     return {"ok": True, "execution_id": execution_id, "tasks": results}
+
+
+def _current_attempt(state: dict, task_id: str, number: int | None = None) -> dict:
+    task = state["tasks"][task_id]
+    current = task["current_attempt"]
+    if not current or (number is not None and current != number):
+        raise AidfError(f"stale or missing attempt for {task_id}", attempt=number, current_attempt=current)
+    attempt = next(a for a in task["attempt_history"] if a["attempt_id"] == current)
+    if attempt["plan_revision"] != state["plan_revision"]:
+        raise AidfError(f"attempt {current} belongs to a different plan revision")
+    return attempt
+
+
+def _require_attempt(state: dict, task_id: str, number: int | None) -> dict:
+    if number is None or number < 1:
+        raise AidfError("this operation requires a positive --attempt")
+    return _current_attempt(state, task_id, number)
+
+
+def _attempt_path(pkg: Path, task_id: str, number: int) -> Path:
+    return safe_join(pkg, f"execution/worktrees/{task_id}-{number}")
+
+
+def _attempt_result_path(task_id: str, number: int) -> str:
+    return f"execution/results/{task_id}/{number}.md"
+
+
+def _handed_off_inputs(ctx: Ctx, pkg: Path, root: Path, state: dict, task_id: str, rt: dict) -> dict:
+    task = state["tasks"][task_id]
+    exec_root = root / ctx.exec_root.relative_to(ctx.root)
+    def resolve(ref: str) -> Path:
+        return resolve_ref(root, pkg, ref, exec_root)
+    for ref, expected in rt["context_identities"].items():
+        path = resolve(ref)
+        if not path.is_file() or path.is_symlink():
+            raise AidfError("approved input is missing or not a regular file", reference=ref, path=str(path))
+        if ref.startswith(PROJECT_PREFIX):
+            oid = gitops.git(root, "hash-object", "--no-filters", "--", str(path)).strip()
+            actual = f"git-blob:{oid}"
+        else:
+            actual = f"sha256:{sha256_file(path)}"
+        if actual != expected:
+            raise AidfError("approved input identity differs in assigned checkout",
+                            reference=ref, expected=expected, actual=actual, path=str(path))
+    spec = resolve(rt["specification"])
+    if not spec.is_file() or sha256_file(spec) != task["spec_sha256"]:
+        raise AidfError("approved specification changed", path=str(spec))
+    return {
+        "specification": str(spec), "spec_sha256": task["spec_sha256"],
+        "required_context": [str(resolve(ref)) for ref in rt["required_context"]],
+        "optional_context": [str(resolve(ref)) for ref in rt["optional_context"] if ref in rt["context_identities"]],
+        "context_identities": rt["context_identities"],
+        "skills": [{**skill, "path": str(resolve(PROJECT_PREFIX + skill["path"]))} for skill in rt["skills"]],
+        "checks": rt["checks"], "scope": rt["scope"],
+    }
+
+
+def _reserve_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: dict, manifest: dict,
+                       event: str, opts: dict) -> dict:
+    task = observed["tasks"][task_id]
+    check_package_running(observed, event)
+    spawn = spawn_parameters(ctx, task["worker"], task["reasoning"])
+    if task["phase"] == "reserved":
+        attempt = _current_attempt(observed, task_id)
+        reserved_now = False
+    else:
+        guard_phase(task_id, task, event)
+        waiting = _deps_status(observed, task_id, manifest["_resolved"])
+        if waiting:
+            raise AidfError(f"task {task_id} is waiting for integrated dependencies", waiting_for=waiting)
+        if task["phase"] == "fix-needed" and task["attempts"]["fix"] >= task["attempts"]["max_fix"]:
+            raise AidfError("fix budget exhausted")
+        if any(a.get("writer_unconfirmed") for a in task["attempt_history"]):
+            raise AidfError("previous writer must be reconciled before reserving another attempt")
+        intent = observed["integration"]["intent"]
+        if intent and intent["status"] == "pending":
+            raise AidfError("reconcile pending integration before starting from its HEAD")
+        reuse = opts.get("reuse_session")
+        if reuse:
+            compatible = any(
+                prior.get("session_id") == reuse and not prior.get("session_closed")
+                and prior["phase"] in ("implemented", "integrated")
+                and prior.get("workstream") == task["workstream"]
+                and prior.get("worker") == task["worker"] and prior["plan_revision"] == observed["plan_revision"]
+                and prior.get("context_identities") == rt["context_identities"]
+                and prior.get("model") == spawn.get("model")
+                and prior.get("reasoning") == spawn.get("reasoning_effort")
+                for holder in observed["tasks"].values() for prior in holder["attempt_history"]
+            )
+            if not compatible or project_session_active(ctx, reuse) or _was_reviewer(observed, task_id, reuse):
+                raise AidfError("requested idle session is incompatible with the reserved worker context")
+        check_slot_capacity(ctx, observed, runtime_limit=opts.get("runtime_limit"),
+                            open_sessions=opts.get("open_sessions"), reuse=bool(reuse))
+        base = increment_head(ctx, pkg, observed)
+        _handed_off_inputs(ctx, pkg, integration_worktree(pkg), observed, task_id, rt)
+        number = max((a["attempt_id"] for a in task["attempt_history"]), default=0) + 1
+        result_ref = _attempt_result_path(task_id, number)
+        attempt = {
+            "execution_id": observed["execution_id"], "task_id": task_id, "attempt_id": number,
+            "plan_revision": observed["plan_revision"], "base_commit": base,
+            "branch": f"aidf/{observed['execution_id']}/{task_id}/{number}",
+            "worktree": str(_attempt_path(pkg, task_id, number)), "session_id": None,
+            "worker_commit": None, "result_ref": result_ref, "evidence_refs": [], "phase": "reserved",
+            "reserved_at": now_iso(precise=True), "finding_ids": list(task["outstanding_findings"]),
+            "spawn": spawn, "reuse_session": reuse, "worker": task["worker"],
+            "workstream": task["workstream"], "context_identities": rt["context_identities"],
+        }
+        with mutate(pkg) as state:
+            require_state_revision(state, observed)
+            task = state["tasks"][task_id]
+            counter = "fix" if task["phase"] == "fix-needed" else "implementation"
+            task["attempts"][counter] += 1
+            task["attempt_history"].append(attempt)
+            task.update(current_attempt=number, worker_session=None, start_snapshot=base,
+                        current_snapshot=None, result_ref=None, blocker=None, resume_phase=None)
+            set_phase(state, task_id, task, "reserved", event, attempt_id=number, base_commit=base,
+                      findings=attempt["finding_ids"])
+            task["next_action"] = next_action_for(task)
+        reserved_now = True
+    number = attempt["attempt_id"]
+    root = _attempt_path(pkg, task_id, number)
+    if str(root) != attempt["worktree"]:
+        raise AidfError("reserved worktree path does not match the package")
+    result_path = safe_join(pkg, attempt["result_ref"])
+    if reserved_now and result_path.exists():
+        raise AidfError("reserved result path already contains an artifact", result_ref=str(result_path))
+    if reserved_now or not root.exists():
+        gitops.ensure_worktree(ctx.root, path=root, branch=attempt["branch"], base_commit=attempt["base_commit"])
+    else:
+        _attempt_checkout(ctx, pkg, attempt, clean=False)
+    inputs = _handed_off_inputs(ctx, pkg, root, observed, task_id, rt)
+    result_path.parent.mkdir(parents=True, exist_ok=True)
+    review_context = {}
+    if attempt["finding_ids"]:
+        review = next((r for r in reversed(observed["integration"]["reviews"])
+                       if set(attempt["finding_ids"]).intersection(r.get("blocking", []))), None)
+        if review:
+            review_context = {
+                "review_ref": str(safe_join(pkg, review["ref"])),
+                "reviewed_commit": review["target"],
+                "findings": [f for f in review.get("findings", []) if f["id"] in attempt["finding_ids"]],
+            }
+    return {
+        "task": task_id, "phase": "reserved", "attempt": number, "attempt_id": number,
+        "plan_revision": observed["plan_revision"], "base_commit": attempt["base_commit"],
+        "branch": attempt["branch"], "worktree": str(root), "cwd": str(root),
+        "result_ref": str(result_path), "result_package_ref": attempt["result_ref"],
+        "spawn": attempt["spawn"], "reuse_session": attempt.get("reuse_session"), "reserved_now": reserved_now,
+        "requires_runtime_reconciliation": not reserved_now, "finding_ids": attempt["finding_ids"],
+        **inputs, **review_context,
+    }
+
+
+def _attempt_checkout(ctx: Ctx, pkg: Path, attempt: dict, *, clean: bool = True) -> tuple[Path, str]:
+    root = _attempt_path(pkg, attempt["task_id"], attempt["attempt_id"])
+    if str(root) != attempt["worktree"] or not root.is_dir():
+        raise AidfError("attempt worktree missing or mismatched", worktree=str(root))
+    head = gitops.head_commit(root)
+    if (gitops.repo_toplevel(root) != root or _git_common_dir(root) != _git_common_dir(ctx.root)
+            or gitops.git(root, "branch", "--show-current").strip() != attempt["branch"]):
+        raise AidfError("attempt worktree repository or branch differs from the reservation", worktree=str(root))
+    dirty = gitops.dirty_files(root) if clean else []
+    if dirty:
+        raise AidfError("attempt worktree contains local changes", worktree=str(root), changes=dirty)
+    if not gitops.is_ancestor(root, attempt["base_commit"], head):
+        raise AidfError("attempt HEAD is not descended from its reserved base", head=head, base=attempt["base_commit"])
+    return root, head
+
+
+def _attempt_diff(root: Path, base: str, head: str, rt: dict) -> list[str]:
+    commits = gitops.git(root, "rev-list", "--parents", f"{base}..{head}").splitlines()
+    changed = set()
+    for line in commits:
+        commit, *parents = line.split()
+        for parent in parents:
+            changed.update(item["path"] for item in gitops.changed_files(root, parent, commit))
+    outside = sorted(path for path in changed if not any(owns_path(scope, path) for scope in rt["scope"]))
+    if outside or (changed and rt["read_only"]):
+        raise AidfError("attempt contains changes outside the approved task scope", paths=outside or sorted(changed))
+    return sorted(changed)
+
+
+def _submit_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: dict, opts: dict) -> dict:
+    attempt = _require_attempt(observed, task_id, opts.get("attempt"))
+    root, head = _attempt_checkout(ctx, pkg, attempt)
+    if attempt["phase"] in ("implemented", "integrated"):
+        if head != attempt["worker_commit"]:
+            raise AidfError("attempt has already submitted a different worker commit", worker_commit=attempt["worker_commit"])
+        return {"task": task_id, "phase": attempt["phase"], "attempt": attempt["attempt_id"], "worker_commit": head}
+    check_package_running(observed, "submit")
+    guard_phase(task_id, observed["tasks"][task_id], "submit")
+    if head == attempt["base_commit"]:
+        raise AidfError("submit requires a distinct committed attempt; use an empty commit for a no-change result")
+    result = safe_join(pkg, _attempt_result_path(task_id, attempt["attempt_id"]))
+    if result != safe_join(pkg, attempt["result_ref"]) or not result.is_file():
+        raise AidfError("reserved worker result missing", result_ref=str(result))
+    try:
+        metadata, body = split_front_matter(result.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError) as exc:
+        raise AidfError("cannot read worker result", result_ref=str(result)) from exc
+    identity = {key: attempt[key] for key in ("execution_id", "plan_revision", "task_id", "attempt_id")}
+    identity["worker_commit"] = head
+    if not isinstance(metadata, dict) or not body.strip() or any(
+        type(metadata.get(key)) is not type(value) or metadata.get(key) != value for key, value in identity.items()
+    ):
+        raise AidfError("result front matter does not match the reserved attempt and worker commit",
+                        result_ref=str(result), expected=identity)
+    result_sha = sha256_file(result)
+    changed = _attempt_diff(root, attempt["base_commit"], head, rt)
+    tree = gitops.git(root, "rev-parse", f"{head}^{{tree}}").strip()
+    task = observed["tasks"][task_id]
+    evidence = [entry for entry in task["evidence"] if entry.get("attempt_id") == attempt["attempt_id"]
+                and entry.get("plan_revision") == attempt["plan_revision"] and entry.get("commit") == head]
+    steps = [step for step in rt["validation_steps"] if step["owner"] in ("worker", "orchestrator")]
+    unmet = evidence_gate({"evidence": evidence}, task["validation_profile"], steps, tree)
+    if unmet:
+        raise AidfError("attempt checks are not satisfied", unmet=unmet)
+    with mutate(pkg) as state:
+        require_state_revision(state, observed)
+        task = state["tasks"][task_id]
+        current = _current_attempt(state, task_id)
+        refs = sorted({entry["log_ref"] for entry in evidence if entry.get("log_ref")})
+        current.update(phase="implemented", worker_commit=head,
+                       evidence_refs=refs, result_sha256=result_sha, finished_at=now_iso(precise=True))
+        task.update(current_snapshot=tree, result_ref=current["result_ref"], touched_files=changed)
+        set_phase(state, task_id, task, "implemented", "submit", attempt_id=attempt["attempt_id"],
+                  worker_commit=head, session=attempt["session_id"])
+        task["next_action"] = next_action_for(task)
+    return {"task": task_id, "phase": "implemented", "attempt": attempt["attempt_id"],
+            "worker_commit": head, "tree": tree, "result_ref": str(result), "evidence_refs": refs}
+
+
+def _finish_intent(ctx: Ctx, pkg: Path, observed: dict) -> dict:
+    intent = observed["integration"]["intent"]
+    root = integration_worktree(pkg)
+    if _git_common_dir(root) != _git_common_dir(ctx.root):
+        raise AidfError("integration worktree repository differs from the canonical package")
+    candidate = intent["candidate_commit"]
+    tree = gitops.git(ctx.root, "rev-parse", f"{candidate}^{{tree}}").strip()
+    if tree != intent["candidate_tree"]:
+        raise AidfError("stored integration candidate tree differs from the Git object")
+    inspection = gitops.inspect_merge(root, branch=intent["branch"], before=intent["before"], candidate_commit=candidate)
+    if inspection == "diverged":
+        raise AidfError("integration HEAD diverged; preserve and inspect the worktree", worktree=str(root),
+                        expected_before=intent["before"], expected_candidate=candidate, actual=gitops.head_commit(root))
+    dirty = gitops.dirty_files(root)
+    if dirty:
+        raise AidfError("integration worktree contains local changes", worktree=str(root), changes=dirty)
+    parents = gitops.git(ctx.root, "rev-list", "--parents", "-n", "1", candidate).split()[1:]
+    if parents != [intent["before"], intent["worker_commit"]]:
+        raise AidfError("stored integration candidate does not match the recorded ancestry")
+    gitops.advance_integration(root, branch=intent["branch"], before=intent["before"], candidate_commit=candidate)
+    task_id = intent["task_id"]
+    number = intent["attempt_id"]
+    with mutate(pkg) as state:
+        integration = state["integration"]
+        if integration["intent"] != intent or state["plan_revision"] != intent["plan_revision"]:
+            raise AidfError("integration intent changed before checkpoint; preserve the checkout and inspect state")
+        task = state["tasks"][task_id]
+        attempt = _current_attempt(state, task_id, number)
+        attempt.update(phase="integrated", integration_commit=candidate, integration_tree=tree)
+        task.update(integration_commit=candidate, integration_tree=tree, completed_at=now_iso(precise=True))
+        integration.update(commit=candidate, tree=tree, intent={**intent, "status": "applied"})
+        state["completion_snapshot"] = candidate if all(
+            tid == task_id or entry["phase"] == "integrated" for tid, entry in state["tasks"].items()
+        ) else None
+        state["acceptance"].update(ref=None, manual_checks=[], at=None, snapshot=None, review_id=None,
+                                   commit=None, tree=None, plan_revision=None, evidence_refs=[])
+        set_phase(state, task_id, task, "integrated", "integrate", attempt_id=number, commit=candidate,
+                  tree=tree, worker_commit=intent["worker_commit"])
+        task["next_action"] = next_action_for(task)
+    return {"task": task_id, "phase": "integrated", "attempt": number, "commit": candidate, "tree": tree,
+            "worker_commit": intent["worker_commit"]}
+
+
+def _integrate_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: dict, opts: dict) -> dict:
+    attempt = _require_attempt(observed, task_id, opts.get("attempt"))
+    intent = observed["integration"]["intent"]
+    if intent and intent["status"] == "pending":
+        recovered = _finish_intent(ctx, pkg, observed)
+        if recovered["task"] == task_id:
+            return recovered
+        observed = load_state(pkg)
+    if attempt["phase"] == "integrated":
+        return {"task": task_id, "phase": "integrated", "attempt": attempt["attempt_id"],
+                "commit": attempt["integration_commit"], "tree": attempt["integration_tree"],
+                "worker_commit": attempt["worker_commit"]}
+    check_package_running(observed, "integrate")
+    guard_phase(task_id, observed["tasks"][task_id], "integrate")
+    before = increment_head(ctx, pkg, observed)
+    worker = attempt["worker_commit"]
+    root, head = _attempt_checkout(ctx, pkg, attempt)
+    if head != worker:
+        raise AidfError("worker HEAD changed after submit", expected=worker, head=head, worktree=str(root))
+    result = safe_join(pkg, attempt["result_ref"])
+    if not result.is_file() or sha256_file(result) != attempt.get("result_sha256"):
+        raise AidfError("submitted result changed after submit", result_ref=str(result))
+    _attempt_diff(root, attempt["base_commit"], worker, rt)
+    try:
+        candidate = gitops.prepare_merge(ctx.root, before=before, worker_commit=worker,
+                                         scratch_path=safe_join(pkg, "execution/merge-scratch"))
+    except AidfError as exc:
+        # Conflicts leave Git and evidence intact; the owner can block and
+        # reconcile the attempt before starting again on the current HEAD.
+        raise AidfError(exc.message, **{**exc.details, "worktree": str(root), "worker_commit": worker,
+                                       "next_action": "block this attempt and reconcile its worker before retrying"}) from exc
+    tree = gitops.git(ctx.root, "rev-parse", f"{candidate}^{{tree}}").strip()
+    changes = [item["path"] for item in gitops.changed_files(ctx.root, before, candidate)]
+    outside = [path for path in changes if not any(owns_path(scope, path) for scope in rt["scope"])]
+    if outside or (changes and rt["read_only"]):
+        raise AidfError("merge candidate changes paths outside the approved task scope",
+                        paths=outside or changes, candidate_commit=candidate)
+    intent = {
+        "task_id": task_id, "attempt_id": attempt["attempt_id"], "plan_revision": observed["plan_revision"],
+        "branch": observed["integration"]["branch"], "before": before, "worker_commit": worker,
+        "candidate_commit": candidate, "candidate_tree": tree, "status": "pending",
+    }
+    with mutate(pkg) as state:
+        require_state_revision(state, observed)
+        state["integration"]["intent"] = intent
+        record(state, "integration-intent", task_id, attempt_id=attempt["attempt_id"], before=before,
+               worker_commit=worker, candidate_commit=candidate, candidate_tree=tree)
+    return _finish_intent(ctx, pkg, {**observed, "integration": {**observed["integration"], "intent": intent}})
+
+
+def _block_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, event: str, opts: dict) -> dict:
+    task = observed["tasks"][task_id]
+    guard_phase(task_id, task, event)
+    attempt = _require_attempt(observed, task_id, opts.get("attempt")) if task["current_attempt"] else None
+    intent = observed["integration"]["intent"]
+    if intent and intent["status"] == "pending" and intent["task_id"] == task_id:
+        raise AidfError("reconcile the pending integration before blocking its task")
+    stopped = opts.get("writer_stopped", False)
+    if event == "unblock" and attempt and attempt.get("writer_unconfirmed") and not stopped:
+        raise AidfError("verify the previous session stopped writing, then repeat with --writer-stopped")
+    if event == "block" and (not opts.get("reason") or not opts.get("next_action")):
+        raise AidfError("block requires --reason and --next-action")
+    backup = {}
+    if attempt and attempt["phase"] in ("reserved", "running", "implemented", "blocked"):
+        root = Path(attempt["worktree"])
+        if root.is_dir():
+            root, head = _attempt_checkout(ctx, pkg, attempt, clean=False)
+            backup = {"preserved_head": head, "uncommitted_paths": gitops.dirty_files(root)}
+    with mutate(pkg) as state:
+        require_state_revision(state, observed)
+        task = state["tasks"][task_id]
+        if event == "block":
+            if attempt:
+                current = _current_attempt(state, task_id)
+                active = current["phase"] in ("reserved", "running")
+                current.update(phase="blocked", writer_unconfirmed=bool(active and not stopped), **backup)
+                if stopped:
+                    current["stopped_at"] = now_iso(precise=True)
+            task["blocker"] = {"reason": opts["reason"], "next_action": opts["next_action"], "at": now_iso()}
+            target = "blocked"
+        else:
+            if attempt:
+                current = _current_attempt(state, task_id)
+                current.update(writer_unconfirmed=False, **backup)
+                if stopped:
+                    current["stopped_at"] = now_iso(precise=True)
+            task["blocker"] = None
+            target = "fix-needed" if task["integration_commit"] else "pending"
+        set_phase(state, task_id, task, target, event, attempt_id=task["current_attempt"],
+                  cause=opts.get("reason"), writer_stopped=stopped)
+        task["next_action"] = next_action_for(task)
+    return {"task": task_id, "phase": target, **backup}
+
+
+def _increment_task_event(ctx: Ctx, pkg: Path, execution_id: str, task_ids: list[str], event: str, opts: dict) -> dict:
+    handlers = ("start", "fix-start", "submit", "integrate", "block", "unblock", "reopen")
+    if event not in handlers:
+        raise AidfError(f"increment tasks use {', '.join(handlers)}; review the integrated candidate")
+    uses_slots = event != "integrate"
+    uses_branch = event in ("start", "fix-start", "integrate", "block", "reopen")
+    with (slot_guard(ctx) if uses_slots else nullcontext()), (
+        integration_guard(ctx, execution_id) if uses_branch else nullcontext()
+    ):
+        observed = load_state(pkg)
+        task_ids = task_ids or [_resolve_task_id(observed, None)]
+        if len(task_ids) != 1:
+            raise AidfError("increment attempt operations take exactly one task")
+        task_id = _resolve_task_id(observed, task_ids[0])
+        if event not in ("block", "unblock"):
+            require_writer(ctx, execution_id)
+        manifest = load_prepared_plan(ctx, pkg, "increment", observed)
+        rt = manifest["_resolved"][task_id]
+        if event in ("start", "fix-start"):
+            result = _reserve_increment(ctx, pkg, observed, task_id, rt, manifest, event, opts)
+        elif event == "submit":
+            result = _submit_increment(ctx, pkg, observed, task_id, rt, opts)
+        elif event == "integrate":
+            result = _integrate_increment(ctx, pkg, observed, task_id, rt, opts)
+        elif event == "reopen":
+            check_package_running(observed, "reopen")
+            guard_phase(task_id, observed["tasks"][task_id], "reopen")
+            attempt = _require_attempt(observed, task_id, opts.get("attempt"))
+            if not opts.get("reason"):
+                raise AidfError("reopen requires --reason")
+            with mutate(pkg) as state:
+                require_state_revision(state, observed)
+                task = state["tasks"][task_id]
+                state["completion_snapshot"] = None
+                set_phase(state, task_id, task, "fix-needed", "reopen", reason=opts["reason"],
+                          attempt_id=attempt["attempt_id"])
+                task["next_action"] = next_action_for(task)
+            result = {"task": task_id, "phase": "fix-needed", "attempt": attempt["attempt_id"]}
+        else:
+            result = _block_increment(ctx, pkg, observed, task_id, event, opts)
+    return {"ok": True, "execution_id": execution_id, **result}
 
 
 def _check_batch(state: dict, resolved: dict, task_ids: list[str]) -> None:
@@ -725,17 +1217,85 @@ _HANDLERS = {
 
 # --------------------------------------------------------------------------- sessions
 
+def _bind_increment_worker(ctx: Ctx, pkg: Path, execution_id: str, task_id: str | None,
+                           session_id: str | None, model: str | None, reasoning: str | None,
+                           number: int | None, cwd: str | None) -> dict:
+    if not session_id:
+        raise AidfError("session id required")
+    with slot_guard(ctx):
+        observed = load_state(pkg)
+        require_writer(ctx, execution_id)
+        load_prepared_plan(ctx, pkg, "increment", observed)
+        task_id = _resolve_task_id(observed, task_id)
+        attempt = _require_attempt(observed, task_id, number)
+        if attempt["phase"] == "running" and attempt["session_id"] == session_id:
+            return {"ok": True, "task": task_id, "role": "worker", "session_id": session_id, "attempt": number}
+        if attempt["phase"] != "reserved":
+            raise AidfError("worker registration requires a currently reserved attempt")
+        check_package_running(observed, "session")
+        if cwd is None or not Path(cwd).is_absolute() or Path(cwd).resolve() != Path(attempt["worktree"]):
+            raise AidfError("worker registration requires the runtime-confirmed absolute --cwd for the reserved worktree",
+                            expected=attempt["worktree"], reported=cwd)
+        _attempt_checkout(ctx, pkg, attempt, clean=False)
+        if attempt.get("reuse_session") and attempt["reuse_session"] != session_id:
+            raise AidfError("reported session differs from the reserved idle session")
+        check_spawn_receipt(attempt["spawn"], model, reasoning)
+        if project_session_active(ctx, session_id, exclude_attempt=attempt) or _was_reviewer(observed, task_id, session_id):
+            raise AidfError("session is already assigned or cannot serve as this worker")
+        with mutate(pkg) as state:
+            require_state_revision(state, observed)
+            task = state["tasks"][task_id]
+            current = _current_attempt(state, task_id)
+            current.update(phase="running", session_id=session_id, started_at=now_iso(precise=True),
+                           model=model, reasoning=reasoning)
+            _assign_worker(state, task_id, session_id, model, reasoning)
+            state["sessions"]["workstreams"][task["workstream"]] = {
+                "agent": task["worker"], "status": "active", "session_id": session_id,
+                "model": model, "reasoning": reasoning, "at": now_iso(),
+                "requested_model": attempt["spawn"].get("model"),
+                "requested_reasoning": attempt["spawn"].get("reasoning_effort"),
+                "plan_revision": state["plan_revision"], "context_identities": task["context_identities"],
+                "worktree": attempt["worktree"],
+            }
+            set_phase(state, task_id, task, "running", "register-worker", attempt_id=number, session=session_id)
+            task["next_action"] = next_action_for(task)
+    return {"ok": True, "task": task_id, "role": "worker", "session_id": session_id, "attempt": number}
+
+
 def set_session(ctx: Ctx, execution_id: str, task_id: str | None, role: str, session_id: str | None,
-                model: str | None, reasoning: str | None, close: str | None) -> dict:
+                model: str | None, reasoning: str | None, close: str | None, *,
+                attempt: int | None = None, cwd: str | None = None, review_id: str | None = None) -> dict:
     pkg, mode = locate(ctx, execution_id)
+    if mode == "increment" and not close:
+        if role == "worker":
+            return _bind_increment_worker(ctx, pkg, execution_id, task_id, session_id, model, reasoning, attempt, cwd)
+        if role == "integration-reviewer":
+            from .review import bind_integration_reviewer
+            if task_id or not review_id or not session_id:
+                raise AidfError("integration reviewer registration requires --review-id and --id")
+            return bind_integration_reviewer(ctx, execution_id, review_id=review_id, session_id=session_id,
+                                             model=model, reasoning=reasoning)
+        if role == "reviewer":
+            raise AidfError("increment reviewers bind to the integration review")
+    with (slot_guard(ctx) if mode == "increment" else nullcontext()):
+        if mode == "increment" and close and project_session_active(ctx, close):
+            raise AidfError("reconcile the active attempt or review before closing its session")
+        return _set_legacy_session(ctx, pkg, mode, task_id, role, session_id, model, reasoning, close)
+
+
+def _set_legacy_session(ctx: Ctx, pkg: Path, mode: str, task_id: str | None, role: str, session_id: str | None,
+                        model: str | None, reasoning: str | None, close: str | None) -> dict:
     with mutate(pkg) as state:
         if close:
             closed = []
             for ws, info in state["sessions"]["workstreams"].items():
-                if info.get("session_id") == close and info.get("status") == "active":
+                if info.get("session_id") == close and info.get("status") in ("active", "idle"):
                     info["status"] = "closed"
                     closed.append(ws)
             for tid, task in state["tasks"].items():
+                for attempt in task["attempt_history"]:
+                    if attempt.get("session_id") == close:
+                        attempt["session_closed"] = True
                 for key in ("worker_session", "reviewer_session"):
                     if task.get(key) == close:
                         task[key] = None
@@ -813,17 +1373,27 @@ def set_session(ctx: Ctx, execution_id: str, task_id: str | None, role: str, ses
 # --------------------------------------------------------------------------- snapshots / diff
 
 def snapshot_cmd(ctx: Ctx, execution_id: str | None, task_id: str | None) -> dict:
-    current = ctx.snapshot()
-    out = {"ok": True, "snapshot": current}
     if execution_id:
-        pkg, _ = locate(ctx, execution_id)
+        pkg, mode = locate(ctx, execution_id)
         state = load_state(pkg)
+        if mode == "increment" and task_id is None:
+            commit = increment_head(ctx, pkg, state)
+            return {"ok": True, "snapshot": state["integration"]["tree"], "commit": commit}
+        if mode == "increment":
+            task_id = _resolve_task_id(state, task_id)
+            root, head = _attempt_checkout(ctx, pkg, _current_attempt(state, task_id), clean=False)
+            current = Ctx(root, ctx.cfg).snapshot()
+            out = {"ok": True, "snapshot": current, "commit": head}
+        else:
+            current = ctx.snapshot()
+            out = {"ok": True, "snapshot": current}
         task_id = _resolve_task_id(state, task_id)
         task = state["tasks"][task_id]
         out.update({"task": task_id, "submitted_snapshot": task["current_snapshot"],
                     "changed_since_submit": bool(task["current_snapshot"]) and task["current_snapshot"] != current,
                     "last_reviewed_snapshot": task["last_reviewed_snapshot"]})
-    return out
+        return out
+    return {"ok": True, "snapshot": ctx.snapshot()}
 
 
 def diff_cmd(ctx: Ctx, execution_id: str, task_id: str | None, base: str | None, target: str | None,
@@ -835,6 +1405,9 @@ def diff_cmd(ctx: Ctx, execution_id: str, task_id: str | None, base: str | None,
     base = base or task["start_snapshot"]
     if not base:
         raise AidfError(f"task {task_id} has not started; no baseline snapshot")
+    if not target and mode == "increment":
+        root, _ = _attempt_checkout(ctx, pkg, _current_attempt(state, task_id), clean=False)
+        target = Ctx(root, ctx.cfg).snapshot()
     target = target or ctx.snapshot()
     changes = gitops.changed_files(ctx.root, base, target)
     out = {"ok": True, "task": task_id, "base": base, "target": target,
@@ -882,6 +1455,23 @@ def write_checkpoint(ctx: Ctx, pkg: Path, mode: str, state: dict, task_id: str, 
 
 def checkpoint_cmd(ctx: Ctx, execution_id: str, task_id: str | None) -> dict:
     pkg, mode = locate(ctx, execution_id)
+    if mode == "increment":
+        observed = load_state(pkg)
+        task_id = _resolve_task_id(observed, task_id)
+        task = observed["tasks"][task_id]
+        rt = load_prepared_plan(ctx, pkg, mode, observed)["_resolved"][task_id]
+        attempt = _current_attempt(observed, task_id)
+        root, head = _attempt_checkout(ctx, pkg, attempt, clean=False)
+        data = {"execution_id": execution_id, "task": task_id, "phase": task["phase"],
+                "plan_revision": observed["plan_revision"], "attempt": attempt["attempt_id"],
+                "base_commit": attempt["base_commit"], "branch": attempt["branch"],
+                "worktree": str(root), "head": head, "dirty_paths": gitops.dirty_files(root),
+                "session_id": attempt["session_id"], "outstanding_findings": task["outstanding_findings"],
+                "result_ref": str(safe_join(pkg, attempt["result_ref"])), "next_action": task["next_action"],
+                **_handed_off_inputs(ctx, pkg, root, observed, task_id, rt)}
+        ref = safe_join(pkg, f"execution/checkpoints/{task_id}/{attempt['attempt_id']}.yaml")
+        atomic_write_text(ref, dump(data) + "\n")
+        return {"ok": True, **data, "checkpoint_ref": str(ref)}
     with mutate(pkg) as state:
         task_id = _resolve_task_id(state, task_id)
         rt = load_prepared_plan(ctx, pkg, mode, state)["_resolved"][task_id]
@@ -898,6 +1488,8 @@ def checkpoint_cmd(ctx: Ctx, execution_id: str, task_id: str | None) -> dict:
 def resume_cmd(ctx: Ctx, execution_id: str) -> dict:
     pkg, mode = locate(ctx, execution_id)
     state = load_state(pkg)
+    if mode == "increment":
+        return _resume_increment(ctx, pkg, state)
     manifest, errors, _ = validate_manifest(ctx.root, ctx.cfg, pkg, mode, check_git=True)
     issues = list(errors)
     if not issues:
@@ -933,3 +1525,36 @@ def resume_cmd(ctx: Ctx, execution_id: str) -> dict:
                              "evidence does not cover the current snapshot; run `aidf task <id> <task> resubmit` "
                              "after confirming the changes belong to the task")
     return out
+
+
+def _resume_increment(ctx: Ctx, pkg: Path, observed: dict) -> dict:
+    execution_id = observed["execution_id"]
+    issues = []
+    output = {"execution_id": execution_id, "status": observed["status"],
+              "plan_revision": observed["plan_revision"], "issues": issues}
+    try:
+        with integration_guard(ctx, execution_id):
+            observed = load_state(pkg)
+            load_prepared_plan(ctx, pkg, "increment", observed)
+            if str(observed["framework_version"]).split(".")[0] != framework_version().split(".")[0]:
+                raise AidfError(f"state written by framework {observed['framework_version']}, installed {framework_version()}")
+            intent = observed["integration"]["intent"]
+            if intent and intent["status"] == "pending":
+                require_writer(ctx, execution_id)
+                output["recovered_integration"] = _finish_intent(ctx, pkg, observed)
+                observed = load_state(pkg)
+            if observed["integration"]["commit"]:
+                output["head"] = increment_head(ctx, pkg, observed)
+    except AidfError as exc:
+        issues.extend(exc.details.get("issues") or [exc.message])
+        if exc.details:
+            output["details"] = exc.details
+    output["recorded_attempts"] = [
+        {key: attempt.get(key) for key in ("task_id", "attempt_id", "phase", "session_id", "worktree", "base_commit")}
+        for task in observed["tasks"].values() for attempt in task["attempt_history"]
+        if attempt["phase"] in ("reserved", "running", "implemented") or attempt.get("writer_unconfirmed")
+    ]
+    output["ok"] = not issues
+    if not issues:
+        output["next"] = next_tasks(ctx, execution_id, show_all=True).get("next")
+    return output

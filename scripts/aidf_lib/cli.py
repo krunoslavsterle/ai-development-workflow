@@ -87,6 +87,10 @@ def build_parser() -> argparse.ArgumentParser:
     task.add_argument("--reason")
     task.add_argument("--next-action")
     task.add_argument("--attempt", type=int, help="task attempt ID")
+    task.add_argument("--runtime-limit", type=int, help="confirmed runtime session ceiling")
+    task.add_argument("--open-sessions", type=int, help="confirmed count of open runtime sessions")
+    task.add_argument("--reuse-session", help="verified idle runtime session that can adopt the assigned cwd")
+    task.add_argument("--writer-stopped", action="store_true", help="runtime confirmed the previous writer relinquished the checkout")
     task.add_argument("--attempted", help="attempted solutions (block)")
     task.add_argument("--worker")
     task.add_argument("--reasoning")
@@ -103,6 +107,9 @@ def build_parser() -> argparse.ArgumentParser:
     ses.add_argument("--model")
     ses.add_argument("--reasoning")
     ses.add_argument("--close", metavar="SESSION_ID")
+    ses.add_argument("--attempt", type=int)
+    ses.add_argument("--cwd", help="absolute working directory confirmed by the runtime")
+    ses.add_argument("--review-id", help="current integration review ID")
 
     pkg = sub.add_parser("package", help="package lifecycle event")
     pkg.add_argument("execution_id")
@@ -118,6 +125,8 @@ def build_parser() -> argparse.ArgumentParser:
     integ.add_argument("execution_id")
     integ.add_argument("action", choices=["start", "pass", "fail"])
     integ.add_argument("--findings")
+    integ.add_argument("--runtime-limit", type=int)
+    integ.add_argument("--open-sessions", type=int)
 
     sync = sub.add_parser("sync", help="documentation synchronization records")
     sync.add_argument("execution_id")
@@ -145,6 +154,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--step", action="append", default=[])
     run.add_argument("--owner", choices=["worker", "orchestrator", "reviewer", "closeout"])
     run.add_argument("--integration", action="store_true")
+    run.add_argument("--attempt", type=int, help="current worker attempt")
+    run.add_argument("--candidate", help="integration candidate commit")
     run.add_argument("--keep-going", action="store_true")
     run.add_argument("--timeout", type=int)
 
@@ -272,17 +283,20 @@ def dispatch(args) -> dict:
         opts = {"findings": _csv(args.findings) if args.findings is not None else None, "cause": args.cause, "reason": args.reason,
                 "next_action": args.next_action, "attempted": args.attempted, "worker": args.worker,
                 "reasoning": args.reasoning, "session": args.session, "full": args.full,
-                "evidence": args.evidence, "by": args.by, "attempt": args.attempt}
+                "evidence": args.evidence, "by": args.by, "attempt": args.attempt,
+                "runtime_limit": args.runtime_limit, "open_sessions": args.open_sessions,
+                "reuse_session": args.reuse_session, "writer_stopped": args.writer_stopped}
         return task_event(ctx, args.execution_id, tasks, event, opts)
     if cmd == "session":
         return set_session(ctx, args.execution_id, args.task, args.role, args.session_id, args.model,
-                           args.reasoning, args.close)
+                           args.reasoning, args.close, attempt=args.attempt, cwd=args.cwd, review_id=args.review_id)
     if cmd == "package":
         return package_event(ctx, args.execution_id, args.event, reason=args.reason, next_action=args.next_action,
                              ref=args.ref, manual_checks=args.manual_check, allow_conflicts=args.allow_conflicts)
     if cmd == "integration":
         return integration_review(ctx, args.execution_id, args.action,
-                                  {"findings": _csv(args.findings) if args.findings is not None else None})
+                                  {"findings": _csv(args.findings) if args.findings is not None else None,
+                                   "runtime_limit": args.runtime_limit, "open_sessions": args.open_sessions})
     if cmd == "sync":
         return sync_event(ctx, args.execution_id, args.action, item=args.item, task=args.task,
                           sync_id=args.sync_id, ref=args.ref)
@@ -292,9 +306,14 @@ def dispatch(args) -> dict:
         return diff_cmd(ctx, args.execution_id, args.task, args.base, args.target, args.patch)
     if cmd == "run-validation":
         from .validation import run_validation
+        identity = {}
+        if args.attempt is not None:
+            identity["attempt"] = args.attempt
+        if args.candidate is not None:
+            identity["candidate"] = args.candidate
         return run_validation(ctx, args.execution_id, args.task, profile=args.profile, steps=args.step,
                               owner=args.owner, integration=args.integration, keep_going=args.keep_going,
-                              timeout=args.timeout)
+                              timeout=args.timeout, **identity)
     if cmd == "checkpoint":
         return checkpoint_cmd(ctx, args.execution_id, args.task)
     if cmd == "resume":

@@ -28,7 +28,7 @@ Requires Python 3.11+ and PyYAML. Wrapper scripts: `prepare-execution.sh`,
 | `sync <exec> add\|done\|list` | documentation sync records |
 | `snapshot [<exec> [<task>]]` | current snapshot; drift since submission |
 | `diff <exec> [<task>] [--from --to] [--patch]` | task-scoped changed files / patch file |
-| `run-validation [<exec> [<task>]] [--profile --step --owner --integration --keep-going --timeout]` | run validation, record evidence |
+| `run-validation [<exec> [<task>]] [--attempt --candidate --profile --step --owner --integration --keep-going --timeout]` | run validation, record evidence |
 | `checkpoint <exec> [<task>]` | minimal checkpoint for a fresh session |
 | `resume <exec>` | resume preflight |
 | `closeout <exec> --architecture updated\|unchanged` | gates, evidence + metrics retention, completed |
@@ -36,15 +36,29 @@ Requires Python 3.11+ and PyYAML. Wrapper scripts: `prepare-execution.sh`,
 | `metrics <exec> [--since]` or `metrics --session ID --since ISO --until ISO` | usage metrics |
 | `model <agent> [--reasoning]` | resolved spawn parameters |
 
-After prepare, execution uses the manifest, task specifications and package-local
-required context recorded for that revision. Edits require a new plan revision and
-`aidf prepare <exec> --refresh`, with a new approval reference when approval is
-required. Refresh preserves the retry budget and reopens affected tasks and their
-dependents. Required `project:` references can evolve with the working tree.
-Older active state without contract hashes requires an approved refresh for the
-new helper, or can be finished using the earlier helper.
+After prepare, execution uses the approved manifest, task specifications and context. Edits require a new revision and `aidf prepare <exec> --refresh`. Increment handoffs verify project references against approved Git blobs, and package inputs against SHA-256. Reconcile active attempts and pending integration before changing the plan revision.
 
-## Task events
+## Increment attempts
+
+| Operation | Outcome |
+|---|---|
+| `next <exec> --all` | Reads routing, reporting dependencies that have yet to integrate. |
+| `task <exec> T start` or `fix-start` | Reserves a slot and returns an attempt, cwd, branch, base commit, approved inputs and result path. |
+| `session <exec> --task T --attempt N --id ID --cwd PATH --model MODEL --reasoning EFFORT` | Registers the worker's confirmed runtime checkout and profile. |
+| `run-validation <exec> T --attempt N` | Runs assigned steps in the attempt's checkout and records evidence for the selected commit. |
+| `task <exec> T submit --attempt N` | Requires a clean checkout, committed scoped changes, matching result front matter and passing assigned checks. |
+| `task <exec> T integrate --attempt N` | Saves merge intent and then checkpoints the exact branch commit and tree. |
+| `task <exec> T block --attempt N --reason … --next-action …` | Preserves the worktree and records the blocker. Supply `--writer-stopped` when the runtime confirms the writer stopped. |
+| `task <exec> T unblock --attempt N` | Reconciles a blocked attempt for replacement. If the writer was unconfirmed, supply `--writer-stopped` after runtime verification. |
+| `task <exec> T reopen --attempt N --reason …` | Opens an integrated task for a new fix attempt while the package is running. |
+
+Supply `--runtime-limit N --open-sessions M` together when the runtime reports its limit and current count. Use `--reuse-session ID` when a verified idle session can adopt the new checkout. A repeated reservation requires runtime reconciliation before dispatch.
+
+The worker result begins with YAML fields `execution_id`, `plan_revision` as a string, `task_id`, `attempt_id` as an integer, and `worker_commit` as the full commit ID. Use a distinct empty worker commit for a no-change result.
+
+For final validation use `run-validation <exec> --integration --candidate SHA`. Start review with `integration <exec> start` and register its reviewer using `session <exec> --role integration-reviewer --id ID --review-id REVIEW`. Closeout requires final APPROVED, passing evidence and any required acceptance on the same integration candidate, plus completed sync records.
+
+## Standalone task events
 
 | Event | From | To | Notes |
 |---|---|---|---|
@@ -83,7 +97,7 @@ a running package whose gates pass. Writer ownership (`.agent-work/.writer.lock`
 acquired by start/resume, retained while awaiting acceptance or reopening, and released
 by pause/block/closeout/cleanup.
 
-The last completed task records the package's technical snapshot. Awaiting
+For Standalone, the completed task records the package's technical snapshot. Awaiting
 acceptance, accepting, and closing out all require that snapshot. Acceptance
 records the snapshot alongside the user reference. After any relevant edit,
 reopen the package if it is awaiting acceptance, then reopen, review and validate
@@ -98,8 +112,8 @@ snapshots, including closeout retries.
 | Path | Content |
 |---|---|
 | `execution/state.json` | state (schema: `.ai-framework/schemas/execution-state.schema.json`) |
-| `execution/results/<task>.md` / `execution/result.md` | worker results |
+| `execution/results/<task>/<attempt>.md` / `execution/result.md` | worker results |
 | `execution/reviews/<task>-R<nn>.md`, `R<nn>.md`, `batch-<name>-R<nn>.md`, `integration-R<nn>.md` | reviews |
 | `execution/logs/` | validation logs, patches |
-| `execution/checkpoints/<task>.yaml` | checkpoints |
+| `execution/checkpoints/<task>/<attempt>.yaml` / `execution/checkpoints/<task>.yaml` | checkpoints |
 | `execution/init.json` | package creation time (metrics window) |

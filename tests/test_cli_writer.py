@@ -2,13 +2,17 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+from pathlib import Path
 
 import yaml
 
-from cli_fixture import InstalledCliTestCase, commit_repository, diagnostics, run
+from cli_fixture import InstalledCliTestCase, checked, commit_repository, diagnostics, run
 
 
-class WriterTests(InstalledCliTestCase):
+from test_cli_next import IncrementFixture
+
+
+class WriterTests(IncrementFixture, InstalledCliTestCase):
     def prepare_standalone(self):
         execution_id, _ = self.standalone()
         self.aidf("prepare", execution_id)
@@ -123,3 +127,69 @@ with patch("aidf_lib.state.save_state", side_effect=OSError("fixture state write
         self.assertEqual(self.aidf("status", first)[1]["status"], "prepared")
         self.aidf("package", second, "start")
         self.assert_writer(second)
+
+    def test_competing_increment_reservations_share_one_project_slot(self):
+        execution_id, package = self.start_parallel(max_parallel_agents=1)
+        self.submit_and_merge(execution_id, package, self.reserve(execution_id, "F"), "src/contract.txt")
+
+        def start_task(task):
+            return run(self.project, self.env, ".ai-framework/scripts/aidf", "--json",
+                       "task", execution_id, task, "start")
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(start_task, ("A", "B")))
+        self.assertEqual(sorted(result.returncode for result in results), [0, 1],
+                         "\n".join(map(diagnostics, results)))
+        rejected = json.loads(next(result.stdout for result in results if result.returncode))
+        self.assertEqual(rejected["capacity"], 1)
+        self.assertIn("slots are occupied", rejected["error"])
+
+    def test_distinct_coordinating_worktrees_share_project_slot_lock(self):
+        path = self.project / ".ai-framework/project.yaml"
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+        config["execution"]["max_parallel_agents"] = 1
+        self.write_yaml(path, config)
+        self.base_commit = commit_repository(self.project, self.env, "Enable one shared slot")
+        execution_id, package = self.start_parallel(max_parallel_agents=1)
+        self.reserve(execution_id, "F")
+        peer = self.project.parent / "peer"
+        checked(self.project, self.env, "git", "worktree", "add", "-b", "peer", str(peer))
+        peer_package = peer / ".agent-work/increments/INC-PEER"
+        peer_package.mkdir(parents=True)
+        for name in ("manifest.yaml", "implementation-plan.md", "context.md"):
+            (peer_package / name).write_text((package / name).read_text().replace("INC-PAR", "INC-PEER"))
+        (peer_package / "tasks").mkdir()
+        for task in (package / "tasks").iterdir():
+            (peer_package / "tasks" / task.name).write_bytes(task.read_bytes())
+
+        def peer_cli(*args):
+            return run(peer, self.env, ".ai-framework/scripts/aidf", "--json", *args)
+
+        for args in (("prepare", "INC-PEER"), ("package", "INC-PEER", "start")):
+            result = peer_cli(*args)
+            self.assertEqual(result.returncode, 0, diagnostics(result))
+        blocked = peer_cli("task", "INC-PEER", "F", "start")
+        self.assertEqual(blocked.returncode, 1, diagnostics(blocked))
+        self.assertEqual(json.loads(blocked.stdout)["active"], 1)
+        self.assertEqual(self.read_state(peer_package)["tasks"]["F"]["phase"], "pending")
+
+    def test_occupied_runtime_preserves_pending_task_and_pause_preserves_dirty_checkout(self):
+        execution_id, package = self.start_parallel()
+        _, busy = self.aidf("task", execution_id, "F", "start", "--runtime-limit", "2", "--open-sessions", "2",
+                            expected_code=1)
+        self.assertIn("runtime sessions are occupied", busy["error"])
+        self.assertEqual(self.read_state(package)["tasks"]["F"]["phase"], "pending")
+        brief = self.reserve(execution_id, "F", "--runtime-limit", "2", "--open-sessions", "1")
+        dirty = Path(brief["cwd"]) / "local.txt"
+        dirty.write_text("keep me\n", encoding="utf-8")
+        self.aidf("package", execution_id, "pause")
+        self.aidf("task", execution_id, "F", "start", expected_code=1)
+        _, refused = self.aidf("cleanup", execution_id, "--abandon", "--confirm", execution_id, expected_code=1)
+        self.assertIn("reconcile active", refused["error"])
+        self.aidf("task", execution_id, "F", "block", "--attempt", "1", "--reason", "spawn uncertain",
+                  "--next-action", "check runtime")
+        self.aidf("task", execution_id, "F", "unblock", "--attempt", "1", expected_code=1)
+        self.aidf("task", execution_id, "F", "unblock", "--attempt", "1", "--writer-stopped")
+        _, refused = self.aidf("cleanup", execution_id, "--abandon", "--confirm", execution_id, expected_code=1)
+        self.assertIn("contains local changes", refused["error"])
+        self.assertEqual(dirty.read_text(encoding="utf-8"), "keep me\n")
