@@ -395,6 +395,9 @@ def invalidate_package_completion(state: dict, *, keep_snapshot: bool = False) -
         integration.update(evidence=[], outstanding_findings=[])
     for review in integration["reviews"]:
         if review["verdict"] is None:
+            if state["mode"] == "increment":
+                # An outstanding reservation remains active until the runtime writer is reconciled.
+                continue
             review.update(verdict="ABORTED", finished_at=now_iso())
         review["superseded"] = True
 

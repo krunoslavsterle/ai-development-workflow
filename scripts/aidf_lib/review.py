@@ -231,18 +231,20 @@ def _start_candidate_review(ctx: Ctx, pkg: Path, opts: dict) -> dict:
     with packages.slot_guard(ctx):
         state = load_state(pkg)
         manifest, review_cfg, target = _review_inputs(ctx, pkg, state, "start")
+        reviews = state["integration"]["reviews"]
+        previous = reviews[-1] if reviews else None
+        if previous and previous["verdict"] is None and not _matches_target(previous, target):
+            raise AidfError("the open integration review is stale; reconcile its reviewer before starting a new round",
+                            review_id=previous["id"], session_id=previous.get("reviewer_session"))
         final = all(task["phase"] == "integrated" for task in state["tasks"].values())
         early_gate = review_cfg.get("early_gate")
         if not final and (not isinstance(early_gate, str) or not early_gate.strip()):
             raise AidfError("integration review requires all tasks to be integrated")
         _check_review_inputs(ctx, state, manifest, target)
-        reviews = state["integration"]["reviews"]
-        previous = reviews[-1] if reviews else None
-        if previous and previous["verdict"] is None and not previous.get("superseded"):
-            if not _matches_target(previous, target):
-                raise AidfError("an existing integration reviewer reservation is still active", review_id=previous["id"])
+        if previous and previous["verdict"] is None:
             return _candidate_review_brief(ctx, pkg, state, previous, target, review_cfg)
-        if previous and previous["verdict"] == "APPROVED" and _matches_target(previous, target) and previous.get("final") == final:
+        if (previous and previous["verdict"] == "APPROVED" and not previous.get("superseded")
+                and _matches_target(previous, target) and previous.get("final") == final):
             return _candidate_review_brief(ctx, pkg, state, previous, target, review_cfg)
         packages.check_slot_capacity(ctx, state, runtime_limit=opts.get("runtime_limit"),
                                      open_sessions=opts.get("open_sessions"))
@@ -275,26 +277,29 @@ def bind_integration_reviewer(ctx: Ctx, execution_id: str, *, review_id: str, se
         raise AidfError("integration reviewer registration requires an increment and review ID")
     if not isinstance(session_id, str) or not session_id.strip() or len(session_id) > 256:
         raise AidfError("a nonempty integration reviewer session ID is required")
-    state = load_state(pkg)
-    _, review_cfg, target = _review_inputs(ctx, pkg, state, "register reviewer")
-    review = _open_candidate_review(state, review_id)
-    if not _matches_target(review, target):
-        raise AidfError("integration reviewer registration target is stale")
-    _require_independent_reviewer(state, list(state["tasks"]), session_id)
-    requested = review["spawn"]
-    if requested.get("model") and model != requested["model"]:
-        raise AidfError("integration reviewer model does not match its reservation", expected=requested["model"])
-    if requested.get("reasoning_effort") and reasoning != requested["reasoning_effort"]:
-        raise AidfError("integration reviewer reasoning does not match its reservation", expected=requested["reasoning_effort"])
-    if review.get("reviewer_session") == session_id:
-        return _candidate_review_brief(ctx, pkg, state, review, target, review_cfg)
-    with mutate(pkg) as current:
-        _require_same_revision(current, state)
-        bound = _open_candidate_review(current, review_id)
-        _bind_reviewer(bound, session_id)
-        bound.update(model=model, reasoning=reasoning, registered_at=now_iso(precise=True))
-        record(current, "session", role="integration-reviewer", session=session_id, review=review_id,
-               model=model, reasoning=reasoning)
+    with packages.slot_guard(ctx):
+        state = load_state(pkg)
+        _, review_cfg, target = _review_inputs(ctx, pkg, state, "register reviewer")
+        review = _open_candidate_review(state, review_id)
+        if not _matches_target(review, target):
+            raise AidfError("integration reviewer registration target is stale")
+        _require_independent_reviewer(state, list(state["tasks"]), session_id)
+        requested = review["spawn"]
+        if requested.get("model") and model != requested["model"]:
+            raise AidfError("integration reviewer model does not match its reservation", expected=requested["model"])
+        if requested.get("reasoning_effort") and reasoning != requested["reasoning_effort"]:
+            raise AidfError("integration reviewer reasoning does not match its reservation", expected=requested["reasoning_effort"])
+        if review.get("reviewer_session") == session_id:
+            return _candidate_review_brief(ctx, pkg, state, review, target, review_cfg)
+        if packages.project_session_active(ctx, session_id):
+            raise AidfError("reviewer session is already assigned in this project", session_id=session_id)
+        with mutate(pkg) as current:
+            _require_same_revision(current, state)
+            bound = _open_candidate_review(current, review_id)
+            _bind_reviewer(bound, session_id)
+            bound.update(model=model, reasoning=reasoning, registered_at=now_iso(precise=True))
+            record(current, "session", role="integration-reviewer", session=session_id, review=review_id,
+                   model=model, reasoning=reasoning)
     return _candidate_review_brief(ctx, pkg, state, bound, target, review_cfg)
 
 
@@ -392,10 +397,41 @@ def _candidate_verdict(ctx: Ctx, pkg: Path, action: str, opts: dict) -> dict:
     }
 
 
+def _reconcile_candidate_review(ctx: Ctx, pkg: Path, opts: dict) -> dict:
+    review_id, reason, session_id = (opts.get(field) for field in ("review_id", "reason", "session"))
+    if not (_nonempty(review_id) and _nonempty(reason) and opts.get("reviewer_stopped") is True):
+        raise AidfError("review reconciliation requires --review-id, --reason and --reviewer-stopped")
+    reason = reason.strip()
+    with packages.slot_guard(ctx):
+        observed = load_state(pkg)
+        prior = next((review for review in observed["integration"]["reviews"] if review["id"] == review_id), None)
+        if (prior and prior["verdict"] == "ABORTED" and prior.get("reconciliation_reason") == reason
+                and prior.get("reviewer_session") == session_id):
+            return {"ok": True, "review_id": review_id, "verdict": "ABORTED",
+                    "target_commit": prior["target"], "session_id": session_id}
+        review = _open_candidate_review(observed, review_id)
+        if review.get("reviewer_session") != session_id:
+            raise AidfError("--session must match the bound reviewer session (omit it for an unbound round)",
+                            expected=review.get("reviewer_session"))
+        with mutate(pkg) as current:
+            _require_same_revision(current, observed)
+            round_state = _open_candidate_review(current, review_id)
+            round_state.update(verdict="ABORTED", superseded=True, finished_at=now_iso(precise=True),
+                               reconciliation_reason=reason)
+            record(current, "integration-review-reconcile", review=review_id, session=session_id,
+                   reason=reason, commit=review["target"], tree=review["tree"], plan_revision=review["plan_revision"])
+    return {"ok": True, "review_id": review_id, "verdict": "ABORTED",
+            "target_commit": review["target"], "session_id": session_id}
+
+
 def integration_review(ctx: Ctx, execution_id: str, action: str, opts: dict) -> dict:
-    if action not in ("start", "pass", "fail"):
+    if action not in ("start", "pass", "fail", "reconcile"):
         raise AidfError(f"unknown integration review action: {action}")
     pkg, mode = locate(ctx, execution_id)
+    if action == "reconcile":
+        if mode != "increment":
+            raise AidfError("review reconciliation requires an increment")
+        return _reconcile_candidate_review(ctx, pkg, opts)
     if mode != "increment":
         return _legacy_integration_review(ctx, pkg, mode, action, opts)
     state = load_state(pkg)
