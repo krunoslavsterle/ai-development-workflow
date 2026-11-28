@@ -56,7 +56,9 @@ Supply `--runtime-limit N --open-sessions M` together when the runtime reports i
 
 The worker result begins with YAML fields `execution_id`, `plan_revision` as a string, `task_id`, `attempt_id` as an integer, and `worker_commit` as the full commit ID. Use a distinct empty worker commit for a no-change result.
 
-Submit and integrate require the latest passing result for each assigned required worker or orchestrator check. If `workflow.reviewer_runs_validation` is enabled, they also require assigned reviewer checks. Run them against the committed attempt with `run-validation <exec> T --attempt N --owner reviewer`. A later failure on the same attempt blocks integration even after successful submit. Recover any already-advanced Git checkpoint before reopening the task to resolve a failed gate.
+Submit and integrate require the latest passing result for each assigned required worker or orchestrator check. If `workflow.reviewer_runs_validation` is enabled, they also require assigned reviewer checks. Run them against the committed attempt with `run-validation <exec> T --attempt N --owner reviewer`. The prepared plan records the reviewer-check policy for tasks with assigned required reviewer steps. Changing the policy requires a newly approved plan revision. A later failure on the same attempt blocks integration even after successful submit.
+
+For a verified unapplied merge intent, `task <exec> T block --attempt N --cancel-intent --reason REASON --next-action ACTION` releases the integration branch for other tasks and retains the candidate and prior evidence. Use `unblock` to allow a replacement attempt. If the exact candidate already advanced, use `resume` to checkpoint it before resolving the failed gate.
 
 For final validation use `run-validation <exec> --integration --candidate SHA`. Start review with `integration <exec> start` and register its reviewer using `session <exec> --role integration-reviewer --id ID --review-id REVIEW`. Closeout requires final APPROVED, passing evidence and any required acceptance on the same integration candidate, plus completed sync records.
 

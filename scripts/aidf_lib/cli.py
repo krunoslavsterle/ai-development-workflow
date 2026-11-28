@@ -87,6 +87,7 @@ def build_parser() -> argparse.ArgumentParser:
     task.add_argument("--reason")
     task.add_argument("--next-action")
     task.add_argument("--attempt", type=int, help="task attempt ID")
+    task.add_argument("--cancel-intent", action="store_true", help="cancel an unapplied merge intent while blocking its attempt")
     task.add_argument("--runtime-limit", type=int, help="confirmed runtime session ceiling")
     task.add_argument("--open-sessions", type=int, help="confirmed count of open runtime sessions")
     task.add_argument("--reuse-session", help="verified idle runtime session that can adopt the assigned cwd")
@@ -289,7 +290,8 @@ def dispatch(args) -> dict:
                 "reasoning": args.reasoning, "session": args.session, "full": args.full,
                 "evidence": args.evidence, "by": args.by, "attempt": args.attempt,
                 "runtime_limit": args.runtime_limit, "open_sessions": args.open_sessions,
-                "reuse_session": args.reuse_session, "writer_stopped": args.writer_stopped}
+                "reuse_session": args.reuse_session, "writer_stopped": args.writer_stopped,
+                "cancel_intent": args.cancel_intent}
         return task_event(ctx, args.execution_id, tasks, event, opts)
     if cmd == "session":
         return set_session(ctx, args.execution_id, args.task, args.role, args.session_id, args.model,

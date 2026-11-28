@@ -373,6 +373,8 @@ def task_event(ctx: Ctx, execution_id: str, task_ids: list[str], event: str, opt
     if event not in TASK_EVENTS:
         raise AidfError(f"unknown task event: {event}")
     pkg, mode = locate(ctx, execution_id)
+    if opts.get("cancel_intent") and (mode != "increment" or event != "block"):
+        raise AidfError("--cancel-intent is only available when blocking an increment attempt")
     if mode == "increment":
         return _increment_task_event(ctx, pkg, execution_id, task_ids, event, opts)
     if event == "integrate":
@@ -676,8 +678,12 @@ def _finish_intent(ctx: Ctx, pkg: Path, intent: dict) -> dict:
         return _apply_intent(ctx, pkg, current)
 
 
-def _apply_intent(ctx: Ctx, pkg: Path, observed: dict) -> dict:
-    intent = observed["integration"]["intent"]
+def _inspect_intent(ctx: Ctx, pkg: Path, state: dict) -> tuple[Path, str]:
+    integration = state["integration"]
+    intent = integration["intent"]
+    if (intent["branch"] != integration["branch"] or intent["before"] != integration["commit"]
+            or intent["plan_revision"] != state["plan_revision"]):
+        raise AidfError("pending integration intent differs from its recorded branch, base or plan revision")
     root = integration_worktree(pkg)
     if _git_common_dir(root) != _git_common_dir(ctx.root):
         raise AidfError("integration worktree repository differs from the canonical package")
@@ -695,6 +701,14 @@ def _apply_intent(ctx: Ctx, pkg: Path, observed: dict) -> dict:
     parents = gitops.git(ctx.root, "rev-list", "--parents", "-n", "1", candidate).split()[1:]
     if parents != [intent["before"], intent["worker_commit"]]:
         raise AidfError("stored integration candidate does not match the recorded ancestry")
+    return root, inspection
+
+
+def _apply_intent(ctx: Ctx, pkg: Path, observed: dict) -> dict:
+    intent = observed["integration"]["intent"]
+    root, inspection = _inspect_intent(ctx, pkg, observed)
+    candidate = intent["candidate_commit"]
+    tree = intent["candidate_tree"]
     task_id = intent["task_id"]
     number = intent["attempt_id"]
     if inspection == "pending":
@@ -706,7 +720,8 @@ def _apply_intent(ctx: Ctx, pkg: Path, observed: dict) -> dict:
         worker_tree = gitops.git(worker_root, "rev-parse", f"{head}^{{tree}}").strip()
         unmet = attempt_evidence_issues(ctx, observed["tasks"][task_id], route, attempt, head, worker_tree)
         if unmet:
-            raise AidfError("attempt checks are not satisfied", unmet=unmet)
+            raise AidfError("attempt checks are not satisfied", unmet=unmet,
+                            next_action="rerun the checks or use task block --cancel-intent for this attempt")
     gitops.advance_integration(root, branch=intent["branch"], before=intent["before"], candidate_commit=candidate)
     with mutate(pkg) as state:
         integration = state["integration"]
@@ -797,14 +812,26 @@ def _block_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, event: s
     task = observed["tasks"][task_id]
     guard_phase(task_id, task, event)
     attempt = _require_attempt(observed, task_id, opts.get("attempt")) if task["current_attempt"] else None
-    intent = observed["integration"]["intent"]
-    if intent and intent["status"] == "pending" and intent["task_id"] == task_id:
-        raise AidfError("reconcile the pending integration before blocking its task")
     stopped = opts.get("writer_stopped", False)
     if event == "unblock" and attempt and attempt.get("writer_unconfirmed") and not stopped:
         raise AidfError("verify the previous session stopped writing, then repeat with --writer-stopped")
     if event == "block" and (not opts.get("reason") or not opts.get("next_action")):
         raise AidfError("block requires --reason and --next-action")
+    intent = observed["integration"]["intent"]
+    owns_pending = (intent and intent["status"] == "pending" and intent["task_id"] == task_id
+                    and attempt and intent["attempt_id"] == attempt["attempt_id"])
+    cancelled = None
+    if opts.get("cancel_intent"):
+        if not owns_pending:
+            raise AidfError("no pending integration intent matches this task attempt")
+        require_writer(ctx, observed["execution_id"])
+        _, inspection = _inspect_intent(ctx, pkg, observed)
+        if inspection == "applied":
+            raise AidfError("integration candidate is already applied; run aidf resume to checkpoint it",
+                            candidate_commit=intent["candidate_commit"])
+        cancelled = intent
+    elif owns_pending:
+        raise AidfError("reconcile the pending integration or use block --cancel-intent for an unapplied intent")
     backup = {}
     if attempt and attempt["phase"] in ("reserved", "running", "implemented", "blocked"):
         root = Path(attempt["worktree"])
@@ -815,6 +842,9 @@ def _block_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, event: s
         require_state_revision(state, observed)
         task = state["tasks"][task_id]
         if event == "block":
+            if cancelled:
+                state["integration"]["intent"] = None
+                record(state, "integration-intent-cancelled", task_id, intent=cancelled, reason=opts["reason"])
             if attempt:
                 current = _current_attempt(state, task_id)
                 active = current["phase"] in ("reserved", "running")
@@ -834,6 +864,8 @@ def _block_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, event: s
         set_phase(state, task_id, task, target, event, attempt_id=task["current_attempt"],
                   cause=opts.get("reason"), writer_stopped=stopped)
         task["next_action"] = next_action_for(task)
+    if cancelled:
+        backup["cancelled_intent"] = cancelled
     return {"task": task_id, "phase": target, **backup}
 
 
@@ -851,8 +883,17 @@ def _increment_task_event(ctx: Ctx, pkg: Path, execution_id: str, task_ids: list
         if len(task_ids) != 1:
             raise AidfError("increment attempt operations take exactly one task")
         task_id = _resolve_task_id(observed, task_ids[0])
-        if event not in ("block", "unblock"):
-            require_writer(ctx, execution_id)
+        if event in ("block", "unblock"):
+            # A stale plan can still stop and reconcile work already assigned under it.
+            if opts.get("cancel_intent"):
+                attempt = _require_attempt(observed, task_id, opts.get("attempt"))
+                root = _attempt_path(pkg, task_id, attempt["attempt_id"])
+                with bound_validation_guard(pkg, root):
+                    result = _block_increment(ctx, pkg, load_state(pkg), task_id, event, opts)
+            else:
+                result = _block_increment(ctx, pkg, observed, task_id, event, opts)
+            return {"ok": True, "execution_id": execution_id, **result}
+        require_writer(ctx, execution_id)
         manifest = load_prepared_plan(ctx, pkg, "increment", observed)
         rt = manifest["_resolved"][task_id]
         if event in ("start", "fix-start"):
@@ -878,8 +919,6 @@ def _increment_task_event(ctx: Ctx, pkg: Path, execution_id: str, task_ids: list
                           attempt_id=attempt["attempt_id"])
                 task["next_action"] = next_action_for(task)
             result = {"task": task_id, "phase": "fix-needed", "attempt": attempt["attempt_id"]}
-        else:
-            result = _block_increment(ctx, pkg, observed, task_id, event, opts)
     return {"ok": True, "execution_id": execution_id, **result}
 
 

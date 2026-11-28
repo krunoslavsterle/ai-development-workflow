@@ -1,5 +1,6 @@
 """Baseline lifecycle contracts exercised through the installed CLI."""
 
+import json
 from pathlib import Path
 
 import yaml
@@ -77,7 +78,7 @@ class LifecycleTests(IncrementFixture, InstalledCliTestCase):
         self.assertEqual(brief["base_commit"], integrated["commit"])
         self.assertNotEqual(first["worktree"], brief["worktree"])
 
-    def start_gate_fixture(self, *, audit=False):
+    def start_gate_fixture(self, *, audit=False, independent=False):
         config_path = self.project / ".ai-framework/project.yaml"
         config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
         config["workflow"]["reviewer_runs_validation"] = audit
@@ -87,9 +88,11 @@ class LifecycleTests(IncrementFixture, InstalledCliTestCase):
                           "run": ["bash", "-c", 'exit "${AUDIT_EXIT:-0}"']})
         config["validation"]["profiles"]["default"]["steps"] = steps
         self.write_yaml(config_path, config)
-        execution_id, package = self._increment("INC-GATE", [
-            self._task("F", "Contract", ["src/contract.txt"], {}, checks=[step["name"] for step in steps]),
-        ])
+        checks = [step["name"] for step in steps]
+        tasks = [self._task("F", "Contract", ["src/contract.txt"], {}, checks=checks)]
+        if independent:
+            tasks.append(self._task("B", "Independent result", ["src/b.txt"], {}, checks=checks))
+        execution_id, package = self._increment("INC-GATE", tasks)
         self.aidf("prepare", execution_id)
         self.aidf("package", execution_id, "start")
         brief = self.reserve(execution_id, "F")
@@ -130,9 +133,44 @@ class LifecycleTests(IncrementFixture, InstalledCliTestCase):
         self.aidf("run-validation", execution_id, "F", "--attempt", "1", "--step", "build")
         self.aidf("task", execution_id, "F", "integrate", "--attempt", "1")
 
-    def test_recovery_checkpoints_exact_candidate_once_after_git_advance(self):
-        execution_id, package, worker = self.start_gate_fixture()
-        self.aidf("task", execution_id, "F", "submit", "--attempt", "1")
+    def test_disabling_approved_reviewer_policy_requires_plan_refresh(self):
+        execution_id, package, _ = self.start_gate_fixture(audit=True)
+        self.env["AUDIT_EXIT"] = "17"
+        self.aidf("run-validation", execution_id, "F", "--attempt", "1", "--step", "audit", expected_code=1)
+        config_path = self.project / ".ai-framework/project.yaml"
+        config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        config["workflow"]["reviewer_runs_validation"] = False
+        self.write_yaml(config_path, config)
+
+        original = self.read_state(package)
+        _, refused = self.aidf("task", execution_id, "F", "submit", "--attempt", "1", expected_code=1)
+        self.assertIn("prepared plan", refused["error"])
+        self.assertTrue(any("routing changed: F" in issue for issue in refused["issues"]))
+        self.assertEqual(self.read_state(package), original)
+        _, refused = self.aidf("prepare", execution_id, "--refresh", expected_code=1)
+        self.assertIn("plan_revision was not incremented", refused["error"])
+
+        self.aidf("task", execution_id, "F", "block", "--attempt", "1", "--writer-stopped",
+                  "--reason", "policy change proposed", "--next-action", "refresh approved plan")
+        self.aidf("task", execution_id, "F", "unblock", "--attempt", "1")
+        path = package / "manifest.yaml"
+        manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
+        manifest["source"]["plan_revision"] = "2"
+        self.write_yaml(path, manifest)
+        _, refused = self.aidf("prepare", execution_id, "--refresh", expected_code=1)
+        self.assertIn("approval reference", refused["error"])
+        manifest["source"]["approval_ref"] = "fixture approval for removing reviewer validation"
+        self.write_yaml(path, manifest)
+        self.aidf("prepare", execution_id, "--refresh")
+        brief = self.reserve(execution_id, "F")
+        self.assertEqual((brief["attempt"], brief["plan_revision"]), (2, "2"))
+        self.bind_worker(execution_id, brief, "replacement")
+        self.worker_commit(brief, "src/contract.txt")
+        self.aidf("run-validation", execution_id, "F", "--attempt", "2", "--step", "build")
+        self.aidf("task", execution_id, "F", "submit", "--attempt", "2")
+        self.assertEqual(self.read_state(package)["tasks"]["F"]["evidence"][1]["exit_code"], 17)
+
+    def interrupt_attempt_integration(self, execution_id):
         fail_checkpoint = """
 import sys
 from pathlib import Path
@@ -151,6 +189,11 @@ with patch("aidf_lib.tasks._finish_intent", side_effect=RuntimeError("fixture st
 """
         call = run(self.project, self.env, "python", "-c", fail_checkpoint, execution_id)
         self.assertEqual(call.returncode, 0, diagnostics(call))
+
+    def test_recovery_checkpoints_exact_candidate_once_after_git_advance(self):
+        execution_id, package, worker = self.start_gate_fixture()
+        self.aidf("task", execution_id, "F", "submit", "--attempt", "1")
+        self.interrupt_attempt_integration(execution_id)
         state = self.read_state(package)
         intent = state["integration"]["intent"]
         self.assertEqual(intent["status"], "pending")
@@ -161,6 +204,11 @@ with patch("aidf_lib.tasks._finish_intent", side_effect=RuntimeError("fixture st
         self.assertTrue(any("build" in issue and "latest: failed" in issue for issue in refused["details"]["unmet"]))
         self.assertEqual(checked(root, self.env, "git", "rev-parse", "HEAD"), intent["before"])
         checked(root, self.env, "git", "merge", "--ff-only", intent["candidate_commit"])
+        observed = self.read_state(package)
+        _, blocked = self.aidf("task", execution_id, "F", "block", "--attempt", "1", "--cancel-intent",
+                               "--reason", "failed rerun", "--next-action", "replace attempt", expected_code=1)
+        self.assertIn("already applied", blocked["error"])
+        self.assertEqual(self.read_state(package), observed)
         _, recovered = self.aidf("resume", execution_id)
         self.assertEqual(recovered["recovered_integration"]["commit"], intent["candidate_commit"])
         self.assertEqual(checked(root, self.env, "git", "rev-parse", "HEAD^2"), worker)
@@ -174,6 +222,75 @@ with patch("aidf_lib.tasks._finish_intent", side_effect=RuntimeError("fixture st
         _, refused = self.aidf("package", execution_id, "await-acceptance", expected_code=1)
         self.assertTrue(any("task F" in issue and "latest: failed" in issue for issue in refused["unmet"]))
         self.assertEqual(self.aidf("next", execution_id)[1]["action"], "reopen-task")
+
+    def test_cancel_pending_intent_releases_integration_and_retains_failed_attempt(self):
+        execution_id, package, worker = self.start_gate_fixture(independent=True)
+        self.aidf("task", execution_id, "F", "submit", "--attempt", "1")
+        self.interrupt_attempt_integration(execution_id)
+        self.env["BUILD_EXIT"] = "19"
+        self.aidf("run-validation", execution_id, "F", "--attempt", "1", "--step", "build", expected_code=1)
+        self.aidf("resume", execution_id, expected_code=1)
+        pending = self.read_state(package)
+        intent = pending["integration"]["intent"]
+        integration = Path(pending["integration"]["worktree"])
+        attempt = pending["tasks"]["F"]["attempt_history"][0]
+        local = Path(attempt["worktree"]) / "local.txt"
+        local.write_text("preserve private work", encoding="utf-8")
+        block = ("task", execution_id, "F", "block", "--attempt", "1", "--reason", "failed rerun",
+                 "--next-action", "replace failed attempt")
+        self.aidf(*block, expected_code=1)
+
+        # A different HEAD must leave both the pending record and the Git ref intact.
+        checked(integration, self.env, "git", "commit", "--quiet", "--allow-empty", "-m", "Different HEAD")
+        unexpected = checked(integration, self.env, "git", "rev-parse", "HEAD")
+        _, divergent = self.aidf(*block, "--cancel-intent", expected_code=1)
+        self.assertIn("HEAD diverged", divergent["error"])
+        self.assertEqual(checked(integration, self.env, "git", "rev-parse", "HEAD"), unexpected)
+        self.assertEqual(self.read_state(package), pending)
+        checked(integration, self.env, "git", "reset", "--keep", intent["before"])
+        dirty = integration / "local.txt"
+        dirty.write_text("keep checkout contents", encoding="utf-8")
+        _, refused = self.aidf(*block, "--cancel-intent", expected_code=1)
+        self.assertEqual(refused["changes"], ["local.txt"])
+        self.assertEqual(self.read_state(package), pending)
+        dirty.unlink()
+
+        _, cancelled = self.aidf(*block, "--cancel-intent")
+        self.assertEqual(cancelled["cancelled_intent"], intent)
+        self.assertEqual(cancelled["uncommitted_paths"], ["local.txt"])
+        state = self.read_state(package)
+        self.assertIsNone(state["integration"]["intent"])
+        self.assertEqual(state["tasks"]["F"]["phase"], "blocked")
+        self.assertEqual(state["tasks"]["F"]["evidence"], pending["tasks"]["F"]["evidence"])
+        self.assertEqual(state["tasks"]["F"]["attempt_history"][0]["worker_commit"], worker)
+        history = [event for event in state["history"] if event["event"] == "integration-intent-cancelled"]
+        self.assertEqual([event["intent"] for event in history], [intent])
+        self.assertEqual(local.read_text(encoding="utf-8"), "preserve private work")
+        self.assertEqual(checked(integration, self.env, "git", "rev-parse",
+                                 f"refs/aidf/merge-candidates/{intent['candidate_commit']}"), intent["candidate_commit"])
+
+        self.aidf("task", execution_id, "F", "unblock", "--attempt", "1")
+        del self.env["BUILD_EXIT"]
+        independent = self.reserve(execution_id, "B")
+        self.bind_worker(execution_id, independent, "B-worker")
+        self.worker_commit(independent, "src/b.txt")
+        self.aidf("run-validation", execution_id, "B", "--attempt", "1")
+        self.aidf("task", execution_id, "B", "submit", "--attempt", "1")
+        _, integrated = self.aidf("task", execution_id, "B", "integrate", "--attempt", "1")
+
+        replacement = self.reserve(execution_id, "F")
+        self.assertEqual((replacement["attempt"], replacement["base_commit"]), (2, integrated["commit"]))
+        self.bind_worker(execution_id, replacement, "F-replacement")
+        self.worker_commit(replacement, "src/contract.txt")
+        self.aidf("run-validation", execution_id, "F", "--attempt", "2")
+        self.aidf("task", execution_id, "F", "submit", "--attempt", "2")
+        self.aidf("task", execution_id, "F", "integrate", "--attempt", "2")
+        self.approve_candidate(package)
+        self.aidf("package", execution_id, "await-acceptance")
+        self.aidf("package", execution_id, "accept", "--ref", "fixture")
+        _, closed = self.aidf("closeout", execution_id, "--architecture", "unchanged")
+        retained = json.loads((self.project / closed["evidence_ref"]).read_text(encoding="utf-8"))
+        self.assertEqual(retained["cancelled_merge_intents"], history)
 
     def test_submit_rejects_out_of_scope_history_and_stale_attempt(self):
         execution_id, package = self.start_parallel()

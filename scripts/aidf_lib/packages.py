@@ -254,12 +254,13 @@ def _plan_inputs(ctx: Ctx, pkg: Path, mode: str, manifest: dict) -> tuple[dict, 
     overview = pkg / "implementation-plan.md"
     overview_sha = sha256_file(overview) if mode == "increment" and overview.is_file() else None
     base = manifest["repository"]["base_commit"]
-    contracts = {
-        task_id: _contract_hash({
-            "task": task, "spec": specs[task_id], "base_commit": base, "overview": overview_sha,
-        })
-        for task_id, task in manifest["_resolved"].items()
-    }
+    contracts = {}
+    for task_id, task in manifest["_resolved"].items():
+        inputs = {"task": task, "spec": specs[task_id], "base_commit": base, "overview": overview_sha}
+        if mode == "increment" and any(step["owner"] == "reviewer" and step.get("required", True)
+                                       for step in task["validation_steps"]):
+            inputs["reviewer_runs_validation"] = ctx.cfg["workflow"]["reviewer_runs_validation"]
+        contracts[task_id] = _contract_hash(inputs)
     integration = manifest.get("integration") or {}
     focus = (integration.get("review") or {}).get("focus") or []
     profile, steps = package_gate_steps(ctx.cfg, {}, manifest)
@@ -1168,6 +1169,9 @@ def retain_evidence(ctx: Ctx, pkg: Path, state: dict, evidence_dir: Path, status
         "retained_artifacts": artifacts,
     }
     if state["mode"] == "increment":
+        cancelled = [event for event in state["history"] if event["event"] == "integration-intent-cancelled"]
+        if cancelled:
+            summary["cancelled_merge_intents"] = cancelled
         for task_id, task in state["tasks"].items():
             summary["tasks"][task_id].update(attempt_history=task["attempt_history"], evidence=task["evidence"],
                                               integration_commit=task["integration_commit"],
