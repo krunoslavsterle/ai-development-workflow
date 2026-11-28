@@ -1,15 +1,13 @@
 # {{TITLE}} — Implementation Context
 
-<!-- Record each shared contract once. Split by subsystem if tasks need different slices. -->
-
 ## Shared contracts
 
-- <Contract, producer, consumers, invariant and source reference. Mark whether it exists or is planned.>
+- <Contract, producer, consumers, invariant and source reference. Mark existing or planned. Split into separately referenced files where consumers need different contracts.>
 
 ## Code and test entry points
 
-- `<path>` · `<symbol>` — <role and why it matters>
-- `<test path>` — <existing fixture or pattern to reuse>
+- `<path>` · `<symbol or section>` — <relevant behavior and why it matters>
+- `<test path>` — <shared fixture or pattern to reuse>
 
 ## Constraints and risks
 

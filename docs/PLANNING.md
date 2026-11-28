@@ -15,18 +15,17 @@ Do not re-investigate what is documented; verify it where the plan depends on it
 
 | File | Template | Purpose |
 |---|---|---|
-| `implementation-plan.md` | `implementation-overview.md` | one global overview per increment; no per-task implementation detail |
-| `context.md` or `context/<name>.md` | `implementation-context.md` | the planner's reusable analysis |
-| `tasks/<id>.md` | `task-implementation-plan.md` | one per task |
-| `manifest.yaml` | `execution-manifest.yaml` | approved execution plan (routing, dependencies, context) |
+| `implementation-plan.md` | `implementation-overview.md` | increment outcome, boundaries, decisions and final acceptance |
+| `context.md` or `context/<name>.md` | `implementation-context.md` | shared contracts and relevant findings |
+| `tasks/<id>.md` | `task-implementation-plan.md` | one implementation and acceptance spec per task |
+| `manifest.yaml` | `execution-manifest.yaml` | plan identity, routing, dependencies, ownership and context selection |
 | `execution/state.json` | `execution-state.json` | runtime state, created by `aidf prepare` |
 
-Use the same task specification for local and external providers. For external
-requirements, record the approved source ID and revision in that specification.
-The manifest holds routing and required or optional context references. Keep
-shared contracts in the context file used by the affected worker and reviewer.
-
-Keep identity, acceptance criteria, task-specific contracts, scope and required tests. Omit inapplicable sections.
+`aidf init increment` creates the overview, context and manifest. It returns
+`task_template` for creating the task specs. Use that template for either
+provider and cite the approved requirement IDs and revisions that apply to the task.
+Record each shared contract once and link to it from the affected specs. Keep
+command definitions and validation owners in the selected project profiles.
 
 ## Task breakdown
 
@@ -51,42 +50,90 @@ documents. Mark *existing* versus *planned*. Workers still verify current code.
 For larger increments split by subsystem or workstream:
 
 ```text
-context/shared.md        # contracts and invariants every task needs
-context/persistence.md   # subsystem detail
+context/shared.md        # contracts every task needs
+context/output-format.md # contract for the output producers and consumers
 ```
 
 Per task, `required_context` must be read; `optional_context` is read only when needed.
 Every fact a task needs must be reachable through its required context and specification
-without reading the rest of the increment. Project documents can be referenced directly
-(`project:docs/architecture/systems/persistence.md`) instead of being copied.
+without reading the rest of the increment. Reference existing project documents with
+`project:<path>`. For a broad document, record the relevant invariant and section in
+the shared context and make the full document optional.
+
+### Example task A
+
+F owns `src/contract.txt`. The planner records the planned format in
+`context/output-format.md`, with a reference to F's path for verification after integration.
+For example, if F specifies a single `key=value` line ending in a newline, A's spec
+asks A to read the integrated `src/contract.txt` and write `status=ready\n` to
+`src/a.txt`. C consumes that exact line. A's dependency on F ensures the format
+is available in A's assigned checkout. C depends on A for the committed output.
+
+```yaml
+id: A
+specification: tasks/A.md
+workstream: core
+depends_on: [F]
+dependency_reasons: {F: Read the integrated output format before writing src/a.txt}
+scope: [src/a.txt]
+required_context: [context/output-format.md]
+optional_context: []
+skills:
+  - path: .agents/skills/ponytail/SKILL.md
+    reason: Guide the scoped implementation
+validation_profile: default
+checks: [test]
+```
+
+The spec ties A's acceptance to the worker-owned `test` step and its passing
+log against A's commit. The overview assigns C's consumption check to a
+shared final step such as `output-round-trip`, with the orchestrator as
+owner and a passing log on the integrated candidate as evidence. Add other project
+references only when A needs a specific fact from them. B's private result
+belongs to B's attempt.
 
 ## Workstreams
 
 A workstream groups tasks that share technical context (same subsystem, same contracts).
-Tasks in one workstream with the same worker and reasoning reuse one worker session
-(`SESSION_MANAGEMENT.md`). Unrelated systems get separate workstreams. Select the worker profile per workstream. Override the worker per task when its complexity differs. Fixed workers get their initial reasoning from project configuration.
+Use the DAG to express execution prerequisites. Choose the worker profile per
+workstream and override it when a task's complexity differs. Fixed workers get
+their initial reasoning from project configuration. See
+[session management](SESSION_MANAGEMENT.md) for reuse conditions.
 
-## Manifest contract (schema v1)
+## Manifest contract (schema v2)
 
 Required: `schema_version`, `framework_version` (same major as installed), `mode`,
 `execution_id` (= directory name), `source.provider`, `source.increment_id`,
 `source.plan_revision`, `source.approval_ref` (when plan approval is required),
 `repository.base_commit` (must exist in Git), `workstreams` (>=1), `tasks` (>=1).
 
-Task fields: `id` (unique, `[A-Za-z0-9_-]`), `specification` (inside the package),
-`workstream` (declared), `depends_on` (known ids, no cycles), `required_context`
-(existing files), `optional_context`, and overrides `worker`, legacy `reasoning`, `reviewer`,
+Each task has a unique `id` matching `[A-Za-z0-9_-]`, an in-package
+`specification` and a declared `workstream`. Every ID in `depends_on` has a
+reason in `dependency_reasons`. The DAG must be acyclic. Use exact paths or
+directory prefixes ending in `/` for `scope`. Tasks that can run independently
+need disjoint scopes, including when they become ready at different times.
+Use `read_only: true` with an empty scope for a task that makes no repository changes.
+
+Select `required_context` and `optional_context` per task. Identify each skill
+by name and project-relative `SKILL.md` path, and record its path and task-specific
+reason in `skills`. Use `checks` for step names from the resolved
+`validation_profile`. If omitted, checks default to the profile's non-closeout
+steps. Each acceptance criterion should identify the check, its owner and the
+expected evidence, or identify the owner and evidence of manual verification.
+
+Other overrides include `worker`, legacy `reasoning`, `reviewer`,
 `reviewer_reasoning`, `review_policy` (`none|batch|full|strict`), `review_batch`,
-`validation_profile`, `max_fix_attempts`, `scope` (expected path globs; changes outside
-are reported at submit), `source_ref`, `title`.
+`max_fix_attempts`, `source_ref` and `title`.
 
 Resolution order for each field: task > workstream > the worker extension's own defaults
 (`reviewer`, `reasoning`, `validation_profile`) > `defaults` > project configuration.
 Workers must be worker/specialist agents, reviewers must be reviewer agents (framework or
 `agents.extensions`). Validation profiles must exist in `project.yaml`.
 
-Optional `integration`: `validation_profile` and/or `review` (`reviewer`, `reasoning`,
-`focus` files) - checked after all tasks complete.
+An Increment needs `integration.review` with the reviewer route and any focus
+references. Configure `integration.validation_profile` or use the project's
+final validation settings for checks of the integrated candidate. In the overview,
+map shared final steps to their acceptance claims and identify manual acceptance.
 
 Path safety: references are relative to the package; `project:<path>` may point at
 project files except `.git/` and the execution workspace. Absolute paths, `..` and
@@ -94,6 +141,20 @@ symbolic links are rejected.
 
 Standalone packages carry the same fields in the front matter of `task.md`
 (single task, workstream `main`).
+
+## Worker handoff
+
+The orchestrator hands off the execution, revision, task and attempt IDs with
+the assigned baseline, branch and worktree. The brief includes the selected
+specification and `spec_sha256`, context paths and identities, assigned skills,
+resolved `validation_steps` and the attempt's result path.
+
+Resolve package references from the canonical package and project references
+and skills from the assigned worktree. Package context uses
+`sha256:<digest>`. Project references and skills use `git-blob:<OID>` from
+`repository.base_commit`. Verify required inputs and their identities before
+dispatch. If the runtime cannot read the canonical package, transfer only the
+assigned inputs and verify their SHA-256s before dispatch.
 
 ## Approval and preparation
 
@@ -108,7 +169,11 @@ The package is derived working content, never a new requirements source.
 
 ## Plan revisions
 
-Change only the affected files, increment `source.plan_revision`, get approval, run
+When a worker discovers a material fact missing from the brief, the worker
+adds a short note to their result with the source, affected contract and impact.
+The planner routes it to the affected owner through the orchestrator. If it
+changes an approved contract, update the affected specifications or shared
+context, increment `source.plan_revision`, get approval and run
 `aidf prepare <id> --refresh`. Effects: new tasks are added; untouched pending tasks are
 removed when dropped from the plan. Tasks with progress remain in the package. A changed
 task contract or routing reopens affected tasks and their dependents. Attempt counters and

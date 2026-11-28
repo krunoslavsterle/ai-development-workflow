@@ -1,18 +1,16 @@
 # <Task ID> — <Title>
 
-- Execution <execution id> · Source <requirement IDs/revisions or local task>
-
 ## Outcome
 
 <Verifiable change and the approved requirements that apply.>
 
 ## Implementation
 
-- `<path>` · `<symbol>` — <entry point or contract to preserve>
-- <Task-specific behavior and scope boundaries. Refer to shared contracts by name.>
+- `<path>` · `<symbol>` — <entry point and existing caller>
+- <Implementation steps, applicable shared contract references, expected output and consumer. Include the expected failure behavior where applicable.>
 
 ## Acceptance criteria
 
-- [ ] AC1 — <observable behavior and any required test>
+- [ ] AC1 — <observable behavior, check name or manual procedure, owner and expected evidence>
 
-<!-- The manifest supplies dependencies, context paths, role assignment and validation routing. -->
+<!-- The manifest supplies identity, dependencies, write scope, context, role, skills and validation routing. -->
