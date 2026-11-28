@@ -73,5 +73,11 @@ if [[ "$REF" =~ ^v[0-9] ]] && [ "v$(cat "$STAGING/source/VERSION")" != "$REF" ];
   echo "warning: tag $REF does not match VERSION $(cat "$STAGING/source/VERSION") in that revision" >&2
 fi
 
-python3 "$STAGING/source/installer/install.py" --source "$STAGING/source" --target "$TARGET" --mode "$MODE" \
+INSTALLER="$STAGING/source/installer/install.py"
+# A v2 launcher keeps its package guard when applying an older v1 payload.
+if [ "$MODE" = update ] && [[ "$(git -C "$FRAMEWORK_DIR" show HEAD:VERSION)" == 2.* && "$(cat "$STAGING/source/VERSION")" == 1.* ]]; then
+  INSTALLER="$STAGING/rollback-installer.py"
+  git -C "$FRAMEWORK_DIR" show HEAD:installer/install.py > "$INSTALLER"
+fi
+python3 "$INSTALLER" --source "$STAGING/source" --target "$TARGET" --mode "$MODE" \
   --revision "$REVISION" --ref "$REF" ${EXTRA[@]+"${EXTRA[@]}"}
