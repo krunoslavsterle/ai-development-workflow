@@ -1,6 +1,9 @@
 """Independent reviewer assignment through the installed CLI."""
 
-import yaml
+from test_cli_review_artifact import bind, candidate_fixture
+from scripts.aidf_lib import review
+from scripts.aidf_lib.common import AidfError
+from scripts.aidf_lib.state import load_state, mutate
 
 from cli_fixture import InstalledCliTestCase
 
@@ -56,47 +59,20 @@ class ReviewSessionTests(InstalledCliTestCase):
         self.write_review(review)
         self.aidf("task", execution_id, "review-pass")
 
-    def test_batch_and_integration_reject_authors_of_any_member(self):
-        execution_id, package = self.increment()
-        path = package / "manifest.yaml"
-        manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
-        for task in manifest["tasks"]:
-            task.update(depends_on=[], review_policy="batch", review_batch="fixture",
-                        worker="worker-strong", reasoning="medium")
-        manifest["integration"] = {"review": {"reviewer": "reviewer"}}
-        self.write_yaml(path, manifest)
-        self.aidf("prepare", execution_id)
-        self.aidf("package", execution_id, "start")
-        for task_id, author in (("T01", "W1"), ("T02", "W2")):
-            _, brief = self.aidf("task", execution_id, task_id, "start")
-            if task_id == "T02":
-                self.assertEqual(brief["reuse_session"], "W1")
-            self.aidf("session", execution_id, "--task", task_id, "--role", "worker", "--id", author, "--reasoning", "medium", "--model", "gpt-6.2-sol")
-            self.write_artifact(brief["result_ref"], "# Batch worker result\n")
-            self.aidf("task", execution_id, task_id, "submit")
-        self.aidf("session", execution_id, "--close", "W1")
-        self.aidf("session", execution_id, "--close", "W2")
-        self.aidf("session", execution_id, "--task", "T02", "--role", "reviewer", "--id", "W1", expected_code=1)
-        self.aidf("task", execution_id, "T01,T02", "review-start", "--session", "W2", expected_code=1)
-        _, review = self.aidf("task", execution_id, "T01,T02", "review-start")
-        self.write_review(review["tasks"][0], tasks=["T01"])
-        self.aidf("session", execution_id, "--task", "T01", "--role", "reviewer", "--id", "W2", expected_code=1)
-        self.aidf("session", execution_id, "--task", "T01", "--role", "reviewer", "--id", "R")
-        self.aidf("task", execution_id, "T01,T02", "review-pass", expected_code=1)
-        _, status = self.aidf("status", execution_id)
-        self.assertEqual([task["phase"] for task in status["tasks"].values()], ["reviewing", "reviewing"])
-        self.write_review(review["tasks"][0], tasks=["T02", "T01"])
-        self.aidf("task", execution_id, "T01,T02", "review-pass")
-        for task_id in ("T01", "T02"):
-            self.aidf("run-validation", execution_id, task_id)
-            self.aidf("task", execution_id, task_id, "complete")
-
-        _, review = self.aidf("integration", execution_id, "start")
-        self.write_review(review)
-        self.aidf("integration", execution_id, "pass", expected_code=1)
-        self.aidf("session", execution_id, "--role", "integration-reviewer", "--id", "W2", expected_code=1)
-        self.aidf("session", execution_id, "--role", "integration-reviewer", "--id", "IR")
-        self.write_review(review, tasks=["T01", "T02"])
-        self.aidf("integration", execution_id, "pass", expected_code=1)
-        self.write_review(review)
-        self.aidf("integration", execution_id, "pass")
+    def test_candidate_review_rejects_authors_of_any_attempt(self):
+        ctx, execution_id, pkg, _ = candidate_fixture(self)
+        with mutate(pkg) as state:
+            task = state["tasks"]["B"]
+            historical = {**task["attempt_history"][0], "attempt_id": 2, "session_id": "old-fix-worker",
+                          "phase": "blocked"}
+            task["attempt_history"].append(historical)
+        opened = review.integration_review(ctx, execution_id, "start", {})
+        for session in ("fixture-worker-A-1", "fixture-worker-C-1", "old-fix-worker"):
+            with self.subTest(session=session):
+                with self.assertRaisesRegex(AidfError, "independent"):
+                    bind(ctx, execution_id, opened, session)
+        self.assertIsNone(load_state(pkg)["integration"]["reviews"][-1]["reviewer_session"])
+        bound = bind(ctx, execution_id, opened, "independent")
+        self.assertEqual(bound["review_metadata"]["session_id"], "independent")
+        with self.assertRaisesRegex(AidfError, "already bound"):
+            bind(ctx, execution_id, opened, "another-reviewer")

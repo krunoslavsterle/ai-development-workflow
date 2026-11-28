@@ -7,20 +7,23 @@ evidence.
 ## Running
 
 ```bash
-aidf run-validation <exec> <task> --owner worker          # worker steps of the task profile
-aidf run-validation <exec> <task> --step test             # one step
-aidf run-validation <exec> --integration                  # package gate steps
-aidf run-validation --profile default                     # Direct Mode (no package)
+aidf run-validation <exec> <task> --attempt 1 --owner worker
+aidf run-validation <exec> --integration --candidate <commit>
+aidf run-validation <standalone> --step test
+aidf run-validation --profile default
 ```
 
 Steps run in order and stop at the first failure (`--keep-going` runs all). Commands come
-only from the project configuration, never from task documents. Each step runs in the
-project root with these variables:
+from the project configuration. In an Increment, the command, project root variable and
+JUnit discovery all use the assigned worktree. Standalone and Direct commands use the
+project checkout.
 
 | Variable | Value |
 |---|---|
 | `AIDF_RESULT_FILE` | path where the procedure may write structured results (JSON) |
-| `AIDF_PROJECT_ROOT` | project root |
+| `AIDF_PROJECT_ROOT` | assigned checkout directory |
+| `AIDF_COMMIT`, `AIDF_PLAN_REVISION` | Increment commit and prepared plan revision |
+| `AIDF_ATTEMPT_ID` | current Increment task attempt when applicable |
 | `AIDF_SNAPSHOT` | snapshot being validated |
 | `AIDF_EXECUTION_ID`, `AIDF_TASK_ID` | package/task (when applicable) |
 
@@ -50,7 +53,7 @@ steps:
 Test counts and errors appear only when the procedure reports them, either
 
 - as JSON written to `$AIDF_RESULT_FILE`:
-  `{"tests_total": 152, "tests_failed": 2, "errors": [{"test": "...", "message": "..."}]}`, or
+  `{"tests_total": 152, "tests_failed": 2, "tests_skipped": 0, "errors": [{"test": "...", "message": "..."}]}`, or
 - through a JUnit XML report configured as `report: {format: junit, path: <glob>}`.
 
 Counts are never guessed. Invalid result data is ignored with a warning. When a step fails
@@ -60,8 +63,9 @@ is insufficient.
 
 | Status | Meaning |
 |---|---|
-| `passed` | exit code 0 |
-| `failed` | nonzero exit code |
+| `passed` | successful exit and complete configured test evidence |
+| `failed` | unsuccessful exit or incomplete required report |
+| `stale` | Increment target, configured procedure or plan identity changed during the run |
 | `timeout` | exceeded `timeout_seconds`; the process group was terminated |
 | `interrupted` | killed by a signal or interrupted |
 | `not_executed` | skipped because an earlier step failed |
@@ -69,9 +73,14 @@ is insufficient.
 
 ## Evidence
 
-Package validation records the profile, configured step fingerprint and Git snapshot.
-A task uses its assigned profile, and an integration run uses the resolved integration
-or closeout profile. Direct mode can select any configured profile.
+Package evidence records the profile, step fingerprint and Git snapshot. Increment
+evidence also records the commit, plan revision and applicable attempt. The assigned task
+checks come from the prepared manifest. Integration uses the resolved integration or
+closeout checks. Direct mode can select any configured profile.
+
+A configured JUnit report in an Increment must be produced or refreshed by the current
+step. Counts for executed, skipped and failed tests come from the report or the structured
+result. A zero-test, skipped or failed report prevents the recorded step from passing.
 
 The fingerprint includes the command, owner, required flag, timeout and report
 configuration. A run with a different `--timeout` produces diagnostic evidence for
@@ -79,9 +88,10 @@ that effective timeout. Gates require the configured timeout. Rerun old evidence
 entries without a profile and fingerprint before relying on them for a gate.
 For matching evidence, the latest result determines whether the step passes.
 
-If a validation run changes non-ignored files, its logs and command results remain
-available. Package validation fails without recording evidence for the run. Keep
-generated outputs Git-ignored or list them in `execution.snapshot_exclude`.
+Increment validation preserves stale logs with their original identity. A stale record
+cannot satisfy a gate. Keep generated outputs Git-ignored so assigned checkouts remain
+clean. Standalone keeps its snapshot exclusion setting and retains logs for a run that changes
+the snapshot.
 
 At closeout an evidence summary (`retention.evidence_dir/<exec>.json`) and logs according
 to `retention.keep_logs` are retained before the package is removed.
@@ -95,4 +105,11 @@ Ordering is project policy, not a framework rule.
 - Backend-style: build and unit tests (`worker`) -> independent review -> integration tests
   (integration profile).
 
-Package validation runs share a lock with completion, acceptance and closeout. These transitions wait for an active run before evaluating its evidence. On tasks with review disabled, completion resolves validation findings when the matching configured step passes on the submitted snapshot.
+Increment validation serializes runs in the same checkout and allows separate worktrees
+to validate concurrently. For a procedure that uses a shared physical resource, configure its
+stable ID under `validation.resources.<profile>.<step>`. For example, two Unity steps using the
+same Editor can both specify `unity-editor:local` as their resource ID. Matching IDs share
+one advisory lock across co-located checkouts for the same OS user.
+
+Standalone validation shares the package lock with completion, acceptance and closeout.
+Those transitions wait for an active Standalone run before evaluating its evidence.
