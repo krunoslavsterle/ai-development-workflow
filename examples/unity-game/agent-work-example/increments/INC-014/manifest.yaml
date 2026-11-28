@@ -1,6 +1,6 @@
 # Illustrative increment package (normally .agent-work/increments/INC-014/, Git-ignored).
 schema_version: 2
-framework_version: "2.0.0-rc.1"
+framework_version: "2.0.0-rc.2"
 mode: increment
 execution_id: "INC-014"
 title: "Tower upgrade system"

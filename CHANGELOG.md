@@ -2,6 +2,13 @@
 
 All notable changes are documented here. The project follows semantic versioning.
 
+## [2.0.0-rc.2]
+
+- Require passing evidence for assigned reviewer checks and recheck the latest required
+  attempt evidence before preparing the merge.
+- Bind reviewer sessions exclusively across project packages and reconcile stale or
+  lost review rounds with their artifacts and history preserved.
+
 ## [2.0.0-rc.1]
 
 - Increment execution reserves dependency-ready attempts in separate Git worktrees,
