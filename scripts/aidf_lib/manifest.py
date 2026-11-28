@@ -7,17 +7,20 @@ of `task.md`; both are normalized into the same structure.
 
 from __future__ import annotations
 
+import re
+from itertools import combinations
 from pathlib import Path
 from typing import Any
 
-from . import framework_version
+from . import framework_version, gitops
 from .common import (
     REASONING_LEVELS, TASK_ID_RE, AidfError, as_list, ensure_id, is_safe_relative,
-    load_yaml_file, safe_join, split_front_matter,
+    load_yaml_file, safe_join, sha256_file, split_front_matter,
 )
 from .config import REVIEW_POLICIES, agent_role, is_reviewer, is_worker, model_profile
 
-MANIFEST_SCHEMA_VERSION = 1
+MANIFEST_SCHEMA_VERSION = 2
+COMMIT_SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 PROJECT_PREFIX = "project:"
 PLACEHOLDER_MARKERS = ("<", "TODO", "TBD")
 
@@ -47,11 +50,11 @@ def standalone_to_manifest(front: dict) -> dict:
         "specification": "task.md",
         "workstream": "main",
         "depends_on": [],
-        "required_context": as_list(front.get("required_context")),
-        "optional_context": as_list(front.get("optional_context")),
+        "required_context": front.get("required_context", []),
+        "optional_context": front.get("optional_context", []),
     }
     for key in ("worker", "reasoning", "reviewer", "reviewer_reasoning", "review_policy",
-                "validation_profile", "max_fix_attempts", "scope", "title"):
+                "validation_profile", "max_fix_attempts", "scope", "skills", "checks", "title"):
         if key in front:
             task[key] = front[key]
     return {
@@ -61,7 +64,7 @@ def standalone_to_manifest(front: dict) -> dict:
         "execution_id": execution_id,
         "source": {
             "provider": front.get("provider", "local"),
-            "plan_revision": str(front.get("plan_revision", "1")),
+            "plan_revision": front.get("plan_revision", "1"),
             "approval_ref": front.get("approval_ref"),
             "source_ref": front.get("source_ref"),
         },
@@ -77,33 +80,91 @@ def _is_placeholder(value: Any) -> bool:
     return not text or any(marker in text for marker in PLACEHOLDER_MARKERS)
 
 
-def resolve_ref(root: Path, pkg: Path, ref: str, exec_dir: Path) -> Path:
-    """Resolve a context/specification reference.
+def _canonical_path(path: str) -> bool:
+    return (
+        is_safe_relative(path)
+        and all(part not in ("", ".", "..", ".git") for part in path.split("/"))
+        and not any(ord(char) < 32 or ord(char) == 127 for char in path)
+    )
 
-    Plain references are relative to the package. `project:<path>` references
-    point at explicitly allowed project sources and may not reach into `.git`
-    or the execution workspace (other packages).
-    """
+
+def _project_ref_path(root: Path, exec_dir: Path, ref: str) -> str:
+    rel = ref[len(PROJECT_PREFIX):]
+    if not _canonical_path(rel):
+        raise AidfError(f"unsafe project reference: {ref!r}")
+    exec_rel = exec_dir.relative_to(root).as_posix()
+    if rel == exec_rel or rel.startswith(exec_rel + "/"):
+        raise AidfError(f"project reference into the execution workspace is not allowed: {ref}")
+    return rel
+
+
+def resolve_ref(root: Path, pkg: Path, ref: str, exec_dir: Path) -> Path:
+    """Resolve a package file or an explicit project file in the supplied checkout."""
     if not isinstance(ref, str):
         raise AidfError(f"invalid reference: {ref!r}")
     if ref.startswith(PROJECT_PREFIX):
-        rel = ref[len(PROJECT_PREFIX):]
-        path = safe_join(root, rel)
-        top = rel.split("/")[0]
-        if top == ".git":
-            raise AidfError(f"reference into .git is not allowed: {ref}")
-        try:
-            path.resolve().relative_to(exec_dir.resolve())
-            raise AidfError(f"project reference into the execution workspace is not allowed: {ref}")
-        except ValueError:
-            pass
-        return path
+        return safe_join(root, _project_ref_path(root, exec_dir, ref))
     return safe_join(pkg, ref)
+
+
+def _reference_identity(root: Path, pkg: Path, exec_dir: Path, base: str, ref: str) -> str | None:
+    if not isinstance(ref, str):
+        raise AidfError(f"invalid reference: {ref!r}")
+    if ref.startswith(PROJECT_PREFIX):
+        rel = _project_ref_path(root, exec_dir, ref)
+        if not isinstance(base, str) or not COMMIT_SHA.fullmatch(base):
+            return None
+        entry = gitops.git(root, "ls-tree", "-z", base, "--", f":(literal){rel}", check=False)
+        if entry:
+            metadata, _ = entry.split("\t", 1)
+            mode, kind, oid = metadata.split()
+            if kind == "blob" and mode in ("100644", "100755"):
+                return f"git-blob:{oid}"
+        return None
+    path = resolve_ref(root, pkg, ref, exec_dir)
+    return f"sha256:{sha256_file(path)}" if path.is_file() else None
+
+
+def valid_scope_path(scope: Any) -> bool:
+    """Accept exact repository paths and directory prefixes ending in a slash."""
+    return (isinstance(scope, str) and _canonical_path(scope.removesuffix("/"))
+            and not any(char in scope for char in "*?[]"))
+
+
+def owns_path(scope: str, path: str) -> bool:
+    """Check a repository-relative Git diff path against one approved scope."""
+    return path == scope or (scope.endswith("/") and path.startswith(scope))
+
+
+def _scope_overlaps(left: str, right: str) -> bool:
+    return owns_path(left, right) or owns_path(right, left) or left.rstrip("/") == right.rstrip("/")
+
+
+def _scope_collisions(tasks: dict[str, dict]) -> list[str]:
+    ancestors: dict[str, set[str]] = {}
+
+    def collect(task_id: str) -> set[str]:
+        if task_id not in ancestors:
+            deps = tasks[task_id]["depends_on"]
+            ancestors[task_id] = set(deps).union(*(collect(dep) for dep in deps))
+        return ancestors[task_id]
+
+    for task_id in tasks:
+        collect(task_id)
+
+    errors = []
+    for left, right in combinations(tasks, 2):
+        if left in ancestors[right] or right in ancestors[left]:
+            continue
+        for a in tasks[left]["scope"]:
+            for b in tasks[right]["scope"]:
+                if _scope_overlaps(a, b):
+                    errors.append(f"scope overlap between independent tasks {left} and {right}: {a!r} and {b!r}")
+    return errors
 
 
 def validate_manifest(root: Path, cfg: dict, pkg: Path, mode: str, *, check_git: bool = True, draft: bool = False) -> tuple[dict, list[str], list[str]]:
     """Validate the package manifest. Returns (normalized, errors, warnings)."""
-    from . import gitops  # local import keeps module import cheap
     from .config import execution_dir
 
     errors: list[str] = []
@@ -111,13 +172,18 @@ def validate_manifest(root: Path, cfg: dict, pkg: Path, mode: str, *, check_git:
     raw = load_raw(pkg, mode)
     manifest = raw if mode == "increment" else standalone_to_manifest(raw)
     exec_root = execution_dir(root, cfg)
+    workspace_scope = exec_root.relative_to(root).as_posix() + "/"
 
-    if manifest.get("schema_version") != MANIFEST_SCHEMA_VERSION:
+    schema = manifest.get("schema_version")
+    if type(schema) is not int or schema != MANIFEST_SCHEMA_VERSION:
         errors.append(f"schema_version: unsupported value {manifest.get('schema_version')!r} "
                       f"(supported: {MANIFEST_SCHEMA_VERSION})")
     fw = manifest.get("framework_version")
-    if not isinstance(fw, str) or not fw:
-        errors.append("framework_version: required string")
+    if (type(schema) is int and schema == 1) or (isinstance(fw, str) and _major(fw) == "1"):
+        errors.append("v1 package: reopen it with its compatible v1 framework pin "
+                      f"(package version: {fw or 'unknown'}; v2 baseline: v1.3.0)")
+    if not isinstance(fw, str) or not re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?", fw):
+        errors.append("framework_version: required version in MAJOR.MINOR.PATCH form")
     elif _major(fw) != _major(framework_version()):
         errors.append(f"framework_version: package was created for {fw}; installed framework is "
                       f"{framework_version()} (major versions differ)")
@@ -139,17 +205,18 @@ def validate_manifest(root: Path, cfg: dict, pkg: Path, mode: str, *, check_git:
         errors.append("source: required mapping")
     if source.get("provider") not in ("local", "external"):
         errors.append("source.provider: must be local or external")
-    if source.get("plan_revision") in (None, ""):
+    revision = source.get("plan_revision")
+    if type(revision) not in (str, int) or not str(revision).strip():
         errors.append("source.plan_revision: required")
     approval_required = cfg["workflow"]["require_plan_approval"] if mode == "increment" \
         else cfg["workflow"]["standalone_requires_approval"]
-    if approval_required and _is_placeholder(source.get("approval_ref")):
+    if approval_required and (not isinstance(source.get("approval_ref"), str) or _is_placeholder(source["approval_ref"])):
         (warnings if draft else errors).append("source.approval_ref: approval reference required by project policy")
-    if mode == "increment" and _is_placeholder(source.get("increment_id")):
+    if mode == "increment" and (not isinstance(source.get("increment_id"), str) or _is_placeholder(source["increment_id"])):
         errors.append("source.increment_id: required")
 
     base = (manifest.get("repository") or {}).get("base_commit") if isinstance(manifest.get("repository"), dict) else None
-    if _is_placeholder(base):
+    if not isinstance(base, str) or not COMMIT_SHA.fullmatch(base):
         errors.append("repository.base_commit: required verified Git commit SHA")
     elif check_git:
         if not gitops.commit_exists(root, str(base)):
@@ -166,6 +233,20 @@ def validate_manifest(root: Path, cfg: dict, pkg: Path, mode: str, *, check_git:
         errors.append("workstreams: at least one workstream required")
         workstreams = {}
     profiles = cfg["validation"]["profiles"]
+    identities: dict[str, str | None] = {}
+
+    def check_ref(where: str, ref: Any, *, required: bool = True) -> None:
+        try:
+            if not isinstance(ref, str):
+                raise AidfError(f"invalid reference: {ref!r}")
+            if ref not in identities:
+                identities[ref] = _reference_identity(root, pkg, exec_root, base, ref)
+            if identities[ref] is None:
+                suffix = " at repository.base_commit" if ref.startswith(PROJECT_PREFIX) else ""
+                destination = errors if required else warnings
+                destination.append(f"{where}: missing {'file' if required else 'optional file'} '{ref}'{suffix}")
+        except (AidfError, OSError) as exc:
+            errors.append(f"{where}: {exc}")
 
     def check_common(where: str, node: dict) -> None:
         if "worker" in node and node["worker"] is not None and not is_worker(cfg, node["worker"]):
@@ -177,7 +258,7 @@ def validate_manifest(root: Path, cfg: dict, pkg: Path, mode: str, *, check_git:
                 errors.append(f"{where}.{key}: must be one of {', '.join(REASONING_LEVELS)}")
         if node.get("review_policy") is not None and node["review_policy"] not in REVIEW_POLICIES:
             errors.append(f"{where}.review_policy: must be one of {', '.join(REVIEW_POLICIES)}")
-        if node.get("validation_profile") is not None and node["validation_profile"] not in profiles:
+        if node.get("validation_profile") is not None and (not isinstance(node["validation_profile"], str) or node["validation_profile"] not in profiles):
             errors.append(f"{where}.validation_profile: unknown validation profile '{node['validation_profile']}'")
         attempts = node.get("max_fix_attempts")
         if attempts is not None and (not isinstance(attempts, int) or isinstance(attempts, bool) or not 0 <= attempts <= 10):
@@ -213,7 +294,7 @@ def validate_manifest(root: Path, cfg: dict, pkg: Path, mode: str, *, check_git:
             continue
         seen.add(task_id)
         ids.append(task_id)
-        if task.get("workstream") not in workstreams:
+        if not isinstance(task.get("workstream"), str) or task["workstream"] not in workstreams:
             errors.append(f"{where}.workstream: unknown workstream '{task.get('workstream')}'")
         check_common(where, task)
         spec = task.get("specification")
@@ -234,25 +315,54 @@ def validate_manifest(root: Path, cfg: dict, pkg: Path, mode: str, *, check_git:
                 errors.append(f"{where}.{key}: must be a list")
                 continue
             for ref in refs:
-                try:
-                    path = resolve_ref(root, pkg, ref, exec_root)
-                    if key == "required_context" and not path.is_file():
-                        errors.append(f"{where}.{key}: missing file '{ref}'")
-                    elif key == "optional_context" and not path.is_file():
-                        warnings.append(f"{where}.{key}: missing optional file '{ref}'")
-                except AidfError as exc:
-                    errors.append(f"{where}.{key}: {exc.message}")
+                check_ref(f"{where}.{key}", ref, required=key == "required_context")
         deps = task.get("depends_on", [])
-        if not isinstance(deps, list):
-            errors.append(f"{where}.depends_on: must be a list")
-        scope = task.get("scope")
-        if scope is not None and (not isinstance(scope, list) or not all(isinstance(s, str) and is_safe_relative(s.rstrip("/*") or "x") for s in scope)):
-            errors.append(f"{where}.scope: must be a list of safe relative path globs")
+        valid_deps = isinstance(deps, list) and all(isinstance(dep, str) for dep in deps)
+        if not valid_deps or len(deps) != len(set(deps)):
+            errors.append(f"{where}.depends_on: must be a list of unique task IDs")
+        if mode == "increment" and valid_deps:
+            reasons = task.get("dependency_reasons", {})
+            if (not isinstance(reasons, dict) or set(reasons) != set(deps)
+                    or any(not isinstance(reason, str) or _is_placeholder(reason) for reason in reasons.values())):
+                errors.append(f"{where}.dependency_reasons: provide a reason for each declared dependency")
+        scope = task.get("scope", [])
+        read_only = task.get("read_only", False)
+        if type(read_only) is not bool:
+            errors.append(f"{where}.read_only: must be a boolean")
+        if not isinstance(scope, list) or not all(valid_scope_path(entry) for entry in scope):
+            errors.append(f"{where}.scope: use safe repository paths or directory prefixes ending in '/'")
+        elif any(_scope_overlaps(workspace_scope, entry) for entry in scope):
+            errors.append(f"{where}.scope: cannot include the execution workspace")
+        elif mode == "increment" and not read_only and not scope:
+            errors.append(f"{where}.scope: a write task requires a nonempty scope")
+        elif read_only and scope:
+            errors.append(f"{where}.scope: a read-only task cannot declare write scope")
+        skills = task.get("skills", [])
+        if not isinstance(skills, list):
+            errors.append(f"{where}.skills: must be a list")
+        else:
+            for skill in skills:
+                if (not isinstance(skill, dict) or not isinstance(skill.get("path"), str)
+                        or not re.fullmatch(r"\.agents/skills/[^/]+/SKILL\.md", skill["path"])
+                        or not isinstance(skill.get("reason"), str) or _is_placeholder(skill["reason"])):
+                    errors.append(f"{where}.skills: each skill requires .agents/skills/<name>/SKILL.md and a reason")
+                    continue
+                check_ref(f"{where}.skills", PROJECT_PREFIX + skill["path"])
+        review_batch = task.get("review_batch")
+        if review_batch is not None and (not isinstance(review_batch, str) or not review_batch.strip()):
+            errors.append(f"{where}.review_batch: must be a nonempty string")
+        checks = task.get("checks")
+        if checks is not None and (not isinstance(checks, list)
+                                   or not all(isinstance(name, str) and name for name in checks)
+                                   or len(checks) != len(set(checks))):
+            errors.append(f"{where}.checks: must be a list of unique validation step names")
 
     for task in tasks:
-        if not isinstance(task, dict) or task.get("id") not in seen:
+        if not isinstance(task, dict) or not isinstance(task.get("id"), str) or task["id"] not in seen:
             continue
         for dep in as_list(task.get("depends_on")):
+            if not isinstance(dep, str):
+                continue
             if dep not in seen:
                 errors.append(f"tasks.{task['id']}.depends_on: unknown task '{dep}'")
             elif dep == task["id"]:
@@ -262,6 +372,8 @@ def validate_manifest(root: Path, cfg: dict, pkg: Path, mode: str, *, check_git:
         errors.append(f"tasks: dependency cycle {' -> '.join(cycle)}")
 
     integration = manifest.get("integration")
+    if mode == "increment" and (not isinstance(integration, dict) or not integration.get("review")):
+        errors.append("integration.review: v2 increments require a configured integration review")
     if integration is not None:
         if not isinstance(integration, dict):
             errors.append("integration: must be a mapping")
@@ -272,14 +384,14 @@ def validate_manifest(root: Path, cfg: dict, pkg: Path, mode: str, *, check_git:
                     errors.append("integration.review: must be a mapping")
                 else:
                     check_common("integration.review", review)
-                    for ref in as_list(review.get("focus")):
-                        try:
-                            if not resolve_ref(root, pkg, ref, exec_root).is_file():
-                                errors.append(f"integration.review.focus: missing file '{ref}'")
-                        except AidfError as exc:
-                            errors.append(f"integration.review.focus: {exc.message}")
+                    focus = review.get("focus", [])
+                    if not isinstance(focus, list):
+                        errors.append("integration.review.focus: must be a list")
+                    else:
+                        for ref in focus:
+                            check_ref("integration.review.focus", ref)
             profile = integration.get("validation_profile")
-            if profile is not None and profile not in profiles:
+            if profile is not None and (not isinstance(profile, str) or profile not in profiles):
                 errors.append(f"integration.validation_profile: unknown validation profile '{profile}'")
 
     resolved = {}
@@ -287,6 +399,13 @@ def validate_manifest(root: Path, cfg: dict, pkg: Path, mode: str, *, check_git:
         for task in tasks:
             resolved[task["id"]] = resolve_task(cfg, manifest, task)
         for task_id, rt in resolved.items():
+            if rt["worker_skill"]:
+                check_ref(f"tasks.{task_id}.worker_skill",
+                          PROJECT_PREFIX + f".agents/skills/{rt['worker_skill']}/SKILL.md")
+            known_steps = {step["name"] for step in profiles.get(rt["validation_profile"], {}).get("steps", [])}
+            for name in rt["checks"]:
+                if name not in known_steps:
+                    errors.append(f"tasks.{task_id}.checks: unknown validation step '{name}' in profile '{rt['validation_profile']}'")
             fixed = model_profile(cfg, rt["worker"])["plan_reasoning"]
             if fixed and rt["reasoning"] != fixed:
                 errors.append(f"tasks.{task_id}: {rt['worker']} plans at {fixed}; remove the worker reasoning override")
@@ -316,13 +435,22 @@ def validate_manifest(root: Path, cfg: dict, pkg: Path, mode: str, *, check_git:
             cycle = find_cycle(expanded)
             if cycle:
                 errors.append(f"review batch dependency cycle {' -> '.join(cycle)}")
+        if mode == "increment":
+            errors.extend(_scope_collisions(resolved))
+        for rt in resolved.values():
+            refs = rt["required_context"] + rt["optional_context"]
+            refs += [PROJECT_PREFIX + skill["path"] for skill in rt["skills"]]
+            if rt["worker_skill"]:
+                refs += [PROJECT_PREFIX + f".agents/skills/{rt['worker_skill']}/SKILL.md"]
+            rt["context_identities"] = {ref: identities[ref] for ref in refs if identities.get(ref) is not None}
+    manifest["_context_identities"] = identities
     manifest["_resolved"] = resolved
     manifest["_order"] = ids
     return manifest, errors, warnings
 
 
 def find_cycle(tasks: list) -> list[str] | None:
-    graph = {t["id"]: [d for d in as_list(t.get("depends_on"))] for t in tasks
+    graph = {t["id"]: [d for d in as_list(t.get("depends_on")) if isinstance(d, str)] for t in tasks
              if isinstance(t, dict) and isinstance(t.get("id"), str)}
     state: dict[str, int] = {}
     stack: list[str] = []
@@ -376,14 +504,20 @@ def resolve_task(cfg: dict, manifest: dict, task: dict) -> dict:
     reviewer_reasoning = pick("reviewer_reasoning",
                               "high" if review_policy == "strict" else models["default_reviewer_reasoning"])
     profile = pick("validation_profile", cfg["validation"]["default_profile"], ext)
+    steps = cfg["validation"]["profiles"].get(profile, {}).get("steps", [])
+    checks = task.get("checks")
+    if checks is None:
+        checks = [step["name"] for step in steps if step["owner"] != "closeout"]
     return {
         "id": task["id"],
         "title": task.get("title"),
         "specification": task["specification"],
         "workstream": task.get("workstream"),
         "depends_on": as_list(task.get("depends_on")),
+        "dependency_reasons": task.get("dependency_reasons", {}),
         "worker": worker,
         "worker_role": agent_role(cfg, worker),
+        "worker_model": model_profile(cfg, worker),
         "worker_skill": ext.get("skill"),
         "reasoning": pick("reasoning", model_profile(cfg, worker)["plan_reasoning"] or models["default_reasoning"], ext),
         "reviewer": reviewer,
@@ -391,6 +525,8 @@ def resolve_task(cfg: dict, manifest: dict, task: dict) -> dict:
         "review_policy": review_policy,
         "review_batch": task.get("review_batch"),
         "validation_profile": profile,
+        "checks": checks,
+        "validation_steps": [step for step in steps if step["name"] in checks],
         "max_fix_attempts": pick("max_fix_attempts", workflow["max_fix_attempts"]),
         "rereview": defaults.get("rereview") or workflow["rereview"],
         "reuse_worker": bool(defaults.get("reuse_worker", workflow["reuse_worker_sessions"])),
@@ -398,5 +534,7 @@ def resolve_task(cfg: dict, manifest: dict, task: dict) -> dict:
         "required_context": as_list(task.get("required_context")),
         "optional_context": as_list(task.get("optional_context")),
         "scope": as_list(task.get("scope")),
+        "read_only": task.get("read_only", False),
+        "skills": task.get("skills", []),
         "source_ref": task.get("source_ref"),
     }

@@ -9,7 +9,7 @@ from typing import Any
 
 from .common import NAME_RE, REASONING_LEVELS, AidfError, is_safe_relative, load_yaml_file
 
-CONFIG_SCHEMA_VERSION = 1
+CONFIG_SCHEMA_VERSION = 2
 CONFIG_REL = ".ai-framework/project.yaml"
 
 BUILTIN_AGENTS = {
@@ -41,7 +41,7 @@ DEFAULTS: dict[str, Any] = {
         "rereview": "delta",
         "reviewer_runs_validation": False,
     },
-    "execution": {"directory": ".agent-work/", "snapshot_exclude": []},
+    "execution": {"directory": ".agent-work/", "snapshot_exclude": [], "max_parallel_agents": 4},
     "retention": {
         "evidence_dir": ".agent-work/evidence/",
         "metrics_dir": ".agent-work/metrics/",
@@ -189,8 +189,11 @@ def validate_config(raw: Any) -> tuple[dict, list[str], list[str]]:
     version = raw.get("schema_version")
     if version is None:
         errors.append("schema_version: required")
-    elif version != CONFIG_SCHEMA_VERSION:
+    elif type(version) is not int or version != CONFIG_SCHEMA_VERSION:
         errors.append(f"schema_version: unsupported value {version!r} (supported: {CONFIG_SCHEMA_VERSION})")
+
+    if type(version) is int and version == 1:
+        errors.append("schema_version: use the compatible AIDF v1 pin (v1.3.0 at the v2 baseline) for v1 projects and packages")
 
     for key in raw:
         if key not in KNOWN_TOP_LEVEL:
@@ -243,6 +246,12 @@ def validate_config(raw: Any) -> tuple[dict, list[str], list[str]]:
         warnings.append("workflow.single_writer: disabled; concurrent writers in one working tree are not detected")
 
     execution = cfg["execution"]
+    if not isinstance(execution, dict):
+        errors.append("execution: must be a mapping")
+        execution = DEFAULTS["execution"]
+    cap = execution.get("max_parallel_agents")
+    if type(cap) is not int or cap < 1:
+        errors.append("execution.max_parallel_agents: must be a positive integer")
     directory = execution.get("directory")
     if not isinstance(directory, str) or not is_safe_relative(directory.rstrip("/")):
         errors.append("execution.directory: must be a safe relative path")

@@ -1,7 +1,7 @@
-# Execution manifest (schema v1): the approved execution plan of one increment.
+# Execution manifest (schema v2): the approved execution plan of one increment.
 # Runtime progress lives in execution/state.json, never here.
 # Validate with: .ai-framework/scripts/aidf validate {{EXECUTION_ID}}
-schema_version: 1
+schema_version: 2
 framework_version: "{{FRAMEWORK_VERSION}}"
 
 mode: increment
@@ -31,12 +31,12 @@ workstreams:                           # tasks sharing technical context reuse o
   core:
     worker: {{WORKER}}
 
-# integration:                         # optional package-level gates
-#   validation_profile: integration
-#   review:
-#     reviewer: reviewer
-#     reasoning: high
-#     focus: [context/shared.md]
+integration:
+  # validation_profile: integration
+  review:
+    reviewer: reviewer
+    reasoning: high
+    focus: [context/shared.md]
 
 tasks:
   - id: T01
@@ -44,10 +44,15 @@ tasks:
     specification: tasks/T01.md
     workstream: core
     depends_on: []
+    dependency_reasons: {}            # e.g. {T00: defines the consumer contract}
+    scope: []                         # required for write tasks, e.g. [src/render.py, tests/export/]
+    # read_only: true                 # only for tasks that make no repository changes
+    skills: []                        # e.g. [{path: .agents/skills/example/SKILL.md, reason: review the query contract}]
+    # checks: [build, test]           # step names in the assigned validation profile
     required_context:
       - context/shared.md
     optional_context: []
     # Task-level overrides (optional): worker, reviewer, reviewer_reasoning,
     # review_policy, review_batch, validation_profile, max_fix_attempts,
-    # scope (expected path globs), source_ref (external task id).
+    # source_ref (external task id).
     # Project sources may be referenced as "project:<relative path>".

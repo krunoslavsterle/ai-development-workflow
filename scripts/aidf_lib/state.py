@@ -11,17 +11,21 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 from pathlib import Path
 from typing import Any, Iterator
 
 from . import framework_version
-from .common import AidfError, atomic_write_json, file_lock, load_json_file, now_iso, sha256_bytes
+from .common import AidfError, atomic_write_json, file_lock, is_safe_relative, load_json_file, now_iso, sha256_bytes
 
-STATE_SCHEMA_VERSION = 1
+STATE_SCHEMA_VERSION = 2
+OBJECT_SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
+ATTEMPT_PHASES = ("reserved", "running", "implemented", "integrated", "blocked")
 
 PACKAGE_STATUSES = ("prepared", "running", "paused", "blocked", "awaiting_acceptance", "completed")
 TASK_PHASES = ("pending", "implementing", "awaiting_review", "reviewing", "changes_requested",
-               "fixing", "validating", "completed", "blocked")
+               "fixing", "validating", "completed", "blocked", "reserved", "running",
+               "implemented", "integrated", "fix-needed")
 ACTIVE_PACKAGE = ("running",)
 UNFINISHED = ("prepared", "running", "paused", "blocked", "awaiting_acceptance")
 
@@ -38,22 +42,23 @@ FAILURE_CAUSES = {
 
 TASK_EVENTS: dict[str, tuple[tuple[str, ...], bool]] = {
     # event: (allowed source phases, requires running package)
-    "start": (("pending",), True),
-    "submit": (("implementing", "fixing"), True),
+    "start": (("pending", "fix-needed"), True),
+    "submit": (("implementing", "fixing", "running"), True),
+    "integrate": (("implemented",), True),
     "resubmit": (("awaiting_review", "reviewing", "validating"), True),
     "review-start": (("awaiting_review",), True),
     "review-pass": (("reviewing",), True),
     "review-fail": (("reviewing",), True),
-    "fix-start": (("changes_requested",), True),
+    "fix-start": (("changes_requested", "fix-needed"), True),
     "dispute": (("changes_requested",), True),
     "fail": (("validating",), True),
     "complete": (("validating",), True),
     "block": (("pending", "implementing", "awaiting_review", "reviewing", "changes_requested",
-               "fixing", "validating"), False),
+               "fixing", "validating", "reserved", "running", "implemented"), False),
     "unblock": (("blocked",), False),
     "escalate": (("implementing", "changes_requested", "fixing", "blocked"), False),
     "extend-budget": (("changes_requested", "blocked"), False),
-    "reopen": (("completed",), False),
+    "reopen": (("completed", "integrated"), False),
 }
 
 
@@ -76,6 +81,11 @@ def new_task_state(rt: dict, spec_sha: str) -> dict:
         "actual_model": None,
         "actual_reasoning": None,
         "spec_sha256": spec_sha,
+        "context_identities": rt.get("context_identities", {}),
+        "current_attempt": None,
+        "attempt_history": [],
+        "integration_commit": None,
+        "integration_tree": None,
         "attempts": {"implementation": 0, "fix": 0, "reviews": 0, "escalations": 0,
                      "max_fix": rt["max_fix_attempts"]},
         "start_snapshot": None,
@@ -117,13 +127,19 @@ def new_state(*, execution_id: str, mode: str, manifest: dict, cfg: dict, spec_h
         "revision": 0,
         "approval": {"required": approval_required, "ref": source.get("approval_ref")},
         "acceptance": {"required": cfg["workflow"]["require_manual_acceptance"],
-                       "ref": None, "manual_checks": [], "at": None, "snapshot": None},
+                       "ref": None, "manual_checks": [], "at": None, "snapshot": None,
+                       "review_id": None, "commit": None, "tree": None, "plan_revision": None,
+                       "evidence_refs": []},
         "blocker": None,
         "next_action": "start package",
         "sessions": {"workstreams": {}, "other": []},
         "pending_sync": [],
         "integration": {
             "review_required": bool(integration.get("review")),
+            "branch": None,
+            "commit": None,
+            "tree": None,
+            "intent": None,
             "reviews": [],
             "outstanding_findings": [],
             "evidence": [],
@@ -138,12 +154,133 @@ def new_state(*, execution_id: str, mode: str, manifest: dict, cfg: dict, spec_h
 
 # --------------------------------------------------------------------------- validation
 
+def _git_object(value: Any) -> bool:
+    return isinstance(value, str) and OBJECT_SHA.fullmatch(value) is not None
+
+
+def _text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _refs(value: Any) -> bool:
+    return isinstance(value, list) and all(is_safe_relative(ref) for ref in value)
+
+
+def _attempt_errors(state: dict, task_id: str, task: dict) -> list[str]:
+    where = f"tasks.{task_id}"
+    history = task.get("attempt_history")
+    if not isinstance(history, list):
+        return [f"{where}.attempt_history: must be a list"]
+    errors = []
+    by_id = {}
+    for index, attempt in enumerate(history):
+        at = f"{where}.attempt_history[{index}]"
+        if not isinstance(attempt, dict):
+            errors.append(f"{at}: must be an object")
+            continue
+        number = attempt.get("attempt_id")
+        if type(number) is not int or number < 1 or number in by_id:
+            errors.append(f"{at}.attempt_id: must be a unique positive integer")
+        else:
+            by_id[number] = attempt
+        if attempt.get("execution_id") != state["execution_id"] or attempt.get("task_id") != task_id:
+            errors.append(f"{at}: execution_id and task_id must match the containing task")
+        for field in ("plan_revision", "branch", "worktree"):
+            if not _text(attempt.get(field)):
+                errors.append(f"{at}.{field}: must be a nonempty string")
+        if _text(attempt.get("worktree")) and not Path(attempt["worktree"]).is_absolute():
+            errors.append(f"{at}.worktree: must be an absolute path")
+        if not _git_object(attempt.get("base_commit")):
+            errors.append(f"{at}.base_commit: must be a Git commit ID")
+        for field, validator in (("session_id", _text), ("worker_commit", _git_object),
+                                 ("result_ref", is_safe_relative)):
+            if field not in attempt or (attempt[field] is not None and not validator(attempt[field])):
+                errors.append(f"{at}.{field}: invalid or missing")
+        if not _refs(attempt.get("evidence_refs")):
+            errors.append(f"{at}.evidence_refs: must be a list of relative evidence paths")
+        phase = attempt.get("phase")
+        if phase not in ATTEMPT_PHASES:
+            errors.append(f"{at}.phase: invalid value {phase!r}")
+        if phase in ("running", "implemented", "integrated") and not _text(attempt.get("session_id")):
+            errors.append(f"{at}.session_id: required in phase {phase}")
+        if phase in ("implemented", "integrated") and (not _git_object(attempt.get("worker_commit"))
+                                                       or not is_safe_relative(attempt.get("result_ref"))):
+            errors.append(f"{at}: worker_commit and result_ref are required in phase {phase}")
+    number = task.get("current_attempt")
+    current = by_id.get(number) if type(number) is int else None
+    if "current_attempt" not in task or (number is not None and current is None):
+        errors.append(f"{where}.current_attempt: must refer to an attempt in this task")
+    phase = task.get("phase")
+    if phase in ("reserved", "running", "implemented", "integrated") and (
+        current is None or current.get("phase") != phase
+    ):
+        errors.append(f"{where}.current_attempt: an attempt in phase {phase} is required")
+    for field in ("integration_commit", "integration_tree"):
+        value = task.get(field)
+        if value is None and phase in ("integrated", "fix-needed"):
+            errors.append(f"{where}.{field}: required in phase {phase}")
+        elif field not in task or (value is not None and not _git_object(value)):
+            errors.append(f"{where}.{field}: invalid or missing")
+    return errors
+
+
+def _integration_errors(state: dict) -> list[str]:
+    integration = state["integration"]
+    acceptance = state["acceptance"]
+    errors = []
+    for key, holder, fields in (
+        ("integration", integration, {"branch": _text, "commit": _git_object, "tree": _git_object}),
+        ("acceptance", acceptance, {"review_id": _text, "commit": _git_object, "tree": _git_object,
+                                    "plan_revision": _text}),
+    ):
+        if not isinstance(holder, dict):
+            errors.append(f"{key}: must be an object")
+            continue
+        for name, validator in fields.items():
+            if name not in holder or (holder[name] is not None and not validator(holder[name])):
+                errors.append(f"{key}.{name}: invalid or missing")
+    if isinstance(acceptance, dict) and not _refs(acceptance.get("evidence_refs")):
+        errors.append("acceptance.evidence_refs: must be a list of relative evidence paths")
+    if not isinstance(integration, dict):
+        return errors
+    if "intent" not in integration:
+        return errors + ["integration.intent: required"]
+    intent = integration["intent"]
+    if intent is None:
+        return errors
+    at = "integration.intent"
+    if not isinstance(intent, dict):
+        return errors + [f"{at}: must be an object or null"]
+    for field in ("before", "candidate_commit", "candidate_tree", "worker_commit"):
+        if not _git_object(intent.get(field)):
+            errors.append(f"{at}.{field}: must be a Git object ID")
+    if not _text(intent.get("branch")) or not _text(intent.get("plan_revision")):
+        errors.append(f"{at}: branch and plan_revision are required")
+    if intent.get("status") not in ("pending", "applied"):
+        errors.append(f"{at}.status: must be pending or applied")
+    task_id = intent.get("task_id")
+    task = state["tasks"].get(task_id) if isinstance(task_id, str) else None
+    attempts = task.get("attempt_history") if isinstance(task, dict) else None
+    if type(intent.get("attempt_id")) is not int or not isinstance(attempts, list) or not any(
+        isinstance(entry, dict) and entry.get("attempt_id") == intent["attempt_id"]
+        and entry.get("plan_revision") == intent.get("plan_revision")
+        and entry.get("worker_commit") == intent.get("worker_commit")
+        for entry in attempts
+    ):
+        errors.append(f"{at}: must reference the matching task attempt and worker commit")
+    return errors
+
+
 def validate_state(state: Any) -> list[str]:
     errors: list[str] = []
     if not isinstance(state, dict):
         return ["state must be a JSON object"]
-    if state.get("schema_version") != STATE_SCHEMA_VERSION:
-        errors.append(f"schema_version: unsupported value {state.get('schema_version')!r}")
+    version = state.get("schema_version")
+    if type(version) is not int or version != STATE_SCHEMA_VERSION:
+        errors.append(f"schema_version: unsupported value {version!r}")
+        if type(version) is int and version == 1:
+            errors.append("v1 state: reopen with the compatible AIDF v1 pin (v1.3.0 at the v2 baseline)")
+        return errors
     for key in ("framework_version", "execution_id", "mode", "status", "plan_revision", "tasks",
                 "task_order", "history", "approval", "acceptance", "sessions", "pending_sync", "integration"):
         if key not in state:
@@ -158,7 +295,9 @@ def validate_state(state: Any) -> list[str]:
         errors.append("blocker: required while package is blocked")
     if not isinstance(state["tasks"], dict):
         return errors + ["tasks: must be an object"]
-    if sorted(state["task_order"]) != sorted(state["tasks"]):
+    if (not isinstance(state["task_order"], list)
+            or not all(isinstance(task_id, str) for task_id in state["task_order"])
+            or sorted(state["task_order"]) != sorted(state["tasks"])):
         errors.append("task_order: does not match tasks")
     for task_id, task in state["tasks"].items():
         where = f"tasks.{task_id}"
@@ -168,9 +307,16 @@ def validate_state(state: Any) -> list[str]:
         phase = task.get("phase")
         if phase not in TASK_PHASES:
             errors.append(f"{where}.phase: invalid value {phase!r}")
-        attempts = task.get("attempts") or {}
+        errors.extend(_attempt_errors(state, task_id, task))
+        identities = task.get("context_identities")
+        if not isinstance(identities, dict) or not all(_text(value) for value in identities.values()):
+            errors.append(f"{where}.context_identities: must map references to nonempty identities")
+        attempts = task.get("attempts")
+        if not isinstance(attempts, dict):
+            errors.append(f"{where}.attempts: must be an object")
+            continue
         for key in ("implementation", "fix", "reviews", "escalations", "max_fix"):
-            if not isinstance(attempts.get(key), int) or attempts.get(key) < 0:
+            if type(attempts.get(key)) is not int or attempts[key] < 0:
                 errors.append(f"{where}.attempts.{key}: must be a non-negative integer")
         if isinstance(attempts.get("fix"), int) and isinstance(attempts.get("max_fix"), int) \
                 and attempts["fix"] > attempts["max_fix"]:
@@ -181,8 +327,10 @@ def validate_state(state: Any) -> list[str]:
             errors.append(f"{where}.completed_at: required when completed")
         if phase in ("awaiting_review", "reviewing", "validating", "completed") and not task.get("current_snapshot"):
             errors.append(f"{where}.current_snapshot: required in phase {phase}")
+    errors.extend(_integration_errors(state))
     if state["status"] == "completed":
-        if any(t.get("phase") != "completed" for t in state["tasks"].values()):
+        terminal = ("completed", "integrated") if state["mode"] == "increment" else ("completed",)
+        if any(not isinstance(t, dict) or t.get("phase") not in terminal for t in state["tasks"].values()):
             errors.append("status: completed package with unfinished tasks")
         if not state.get("closeout"):
             errors.append("closeout: required for completed package")
@@ -240,7 +388,8 @@ def latest_review(task: dict) -> dict | None:
 def invalidate_package_completion(state: dict, *, keep_snapshot: bool = False) -> None:
     if not keep_snapshot:
         state["completion_snapshot"] = None
-    state["acceptance"].update(ref=None, manual_checks=[], at=None, snapshot=None)
+    state["acceptance"].update(ref=None, manual_checks=[], at=None, snapshot=None,
+                               review_id=None, commit=None, tree=None, plan_revision=None, evidence_refs=[])
     integration = state["integration"]
     integration.update(evidence=[], outstanding_findings=[])
     for review in integration["reviews"]:
@@ -327,6 +476,11 @@ def next_action_for(task: dict) -> str:
         return "fix budget exhausted: block the task (or the user extends the budget)"
     return {
         "pending": "start",
+        "reserved": "register worker session",
+        "running": "worker implements, then submit",
+        "implemented": "integrate",
+        "integrated": "none",
+        "fix-needed": "fix-start",
         "implementing": "worker implements, then submit",
         "awaiting_review": "review-start",
         "reviewing": "reviewer decides: review-pass or review-fail",

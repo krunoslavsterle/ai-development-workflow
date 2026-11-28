@@ -1,49 +1,56 @@
 {
-  "schema_version": 1,
-  "framework_version": "1.0.0",
-  "execution_id": "INC-002",
+  "schema_version": 2,
+  "framework_version": "2.0.0-dev",
+  "execution_id": "INC-PAR",
   "mode": "increment",
   "status": "running",
   "plan_revision": "1",
-  "manifest_sha256": "828053c6ba7a6a4275cd25b37a43610b99fb392ba8fc272fea8418f3ad0aa60c",
-  "package_contract_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  "base_commit": "e446ac4e07361bad1ac5db367d6179134664b45c",
-  "baseline_snapshot": "ac0b6417e3da3dcdd5808222a8cffb9d9cf87181",
+  "manifest_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "base_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "baseline_snapshot": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "completion_snapshot": null,
   "created_at": "2026-01-15T10:00:00Z",
   "updated_at": "2026-01-15T10:00:00Z",
   "revision": 10,
   "approval": {
     "required": true,
-    "ref": "product-owner: review thread, plan r1"
+    "ref": "Reviewed plan revision 1"
   },
   "acceptance": {
     "required": true,
     "ref": null,
     "manual_checks": [],
+    "at": null,
     "snapshot": null,
-    "at": null
+    "review_id": null,
+    "commit": null,
+    "tree": null,
+    "plan_revision": null,
+    "evidence_refs": []
   },
   "blocker": null,
-  "next_action": "aidf next",
+  "next_action": "aidf next INC-PAR --all",
   "sessions": {
-    "workstreams": {
-      "backend": {
-        "agent": "worker-strong",
-        "reasoning": "medium",
-        "status": "active",
-        "session_id": "worker-backend-1",
-        "model": "example-model",
-        "requested_model": "example-model",
-        "requested_reasoning": "medium",
-        "at": "2026-01-15T10:00:00Z"
-      }
-    },
+    "workstreams": {},
     "other": []
   },
   "pending_sync": [],
   "integration": {
-    "review_required": false,
+    "review_required": true,
+    "branch": "aidf/INC-PAR/integration",
+    "commit": "1111111111111111111111111111111111111111",
+    "tree": "2222222222222222222222222222222222222222",
+    "intent": {
+      "task_id": "A",
+      "plan_revision": "1",
+      "attempt_id": 1,
+      "branch": "aidf/INC-PAR/integration",
+      "before": "1111111111111111111111111111111111111111",
+      "worker_commit": "3333333333333333333333333333333333333333",
+      "candidate_commit": "4444444444444444444444444444444444444444",
+      "candidate_tree": "5555555555555555555555555555555555555555",
+      "status": "pending"
+    },
     "reviews": [],
     "outstanding_findings": [],
     "evidence": []
@@ -63,153 +70,168 @@
     },
     {
       "at": "2026-01-15T10:00:00Z",
-      "event": "start",
-      "task": "T01",
-      "from": "pending",
-      "to": "implementing"
-    },
-    {
-      "at": "2026-01-15T10:00:00Z",
-      "event": "session",
-      "task": "T01",
-      "role": "worker",
-      "session": "worker-backend-1",
-      "model": "example-model"
-    },
-    {
-      "at": "2026-01-15T10:00:00Z",
-      "event": "validation",
-      "task": "T01",
-      "profile": "default",
-      "result": "passed"
+      "event": "integrate",
+      "task": "F",
+      "from": "implemented",
+      "to": "integrated",
+      "attempt": 1,
+      "commit": "1111111111111111111111111111111111111111",
+      "tree": "2222222222222222222222222222222222222222"
     },
     {
       "at": "2026-01-15T10:00:00Z",
       "event": "submit",
-      "task": "T01",
-      "from": "implementing",
-      "to": "awaiting_review",
-      "snapshot": "322ad3dd8d52b5601ac906e763d3248a0bca2433"
-    },
-    {
-      "at": "2026-01-15T10:00:00Z",
-      "event": "review-start",
-      "task": "T01",
-      "from": "awaiting_review",
-      "to": "reviewing",
-      "review": "R01"
-    },
-    {
-      "at": "2026-01-15T10:00:00Z",
-      "event": "session",
-      "task": "T01",
-      "role": "reviewer",
-      "session": "reviewer-T01"
-    },
-    {
-      "at": "2026-01-15T10:00:00Z",
-      "event": "review-fail",
-      "task": "T01",
-      "from": "reviewing",
-      "to": "changes_requested",
-      "review": "R01",
-      "cause": "implementation_defect"
-    },
-    {
-      "at": "2026-01-15T10:00:00Z",
-      "event": "fix-start",
-      "task": "T01",
-      "from": "changes_requested",
-      "to": "fixing",
-      "attempt": 1
+      "task": "A",
+      "from": "running",
+      "to": "implemented",
+      "attempt": 1,
+      "worker_commit": "3333333333333333333333333333333333333333"
     }
   ],
   "tasks": {
-    "T01": {
-      "phase": "fixing",
-      "workstream": "backend",
+    "F": {
+      "phase": "integrated",
+      "workstream": "core",
       "worker": "worker-strong",
       "reasoning": "medium",
       "reviewer": "reviewer",
-      "reviewer_reasoning": "medium",
+      "reviewer_reasoning": "high",
       "review_policy": "full",
       "validation_profile": "default",
-      "worker_session": "worker-backend-1",
-      "reviewer_session": "reviewer-T01",
-      "actual_model": "example-model",
-      "actual_reasoning": "medium",
-      "plan_contract_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "spec_sha256": "9b55e720bc466944bd9bffc53adc0306cf8b322fcd003851eb15ad3fa03de238",
-      "attempts": {
-        "implementation": 1,
-        "fix": 1,
-        "reviews": 1,
-        "escalations": 0,
-        "max_fix": 2
+      "worker_session": "fixture-worker-F",
+      "reviewer_session": null,
+      "actual_model": null,
+      "actual_reasoning": null,
+      "spec_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "context_identities": {
+        "project:docs/contract.md": "git-blob:dddddddddddddddddddddddddddddddddddddddd"
       },
-      "start_snapshot": "ac0b6417e3da3dcdd5808222a8cffb9d9cf87181",
-      "current_snapshot": "322ad3dd8d52b5601ac906e763d3248a0bca2433",
-      "last_reviewed_snapshot": "322ad3dd8d52b5601ac906e763d3248a0bca2433",
-      "result_ref": "execution/results/T01.md",
-      "reviews": [
+      "current_attempt": 1,
+      "attempt_history": [
         {
-          "id": "R01",
-          "reviewer_session": "reviewer-T01",
-          "ref": "execution/reviews/T01-R01.md",
-          "type": "full",
-          "base": "ac0b6417e3da3dcdd5808222a8cffb9d9cf87181",
-          "target": "322ad3dd8d52b5601ac906e763d3248a0bca2433",
-          "verdict": "FAIL",
-          "started_at": "2026-01-15T10:00:00Z",
-          "finished_at": "2026-01-15T10:00:00Z",
-          "blocking": [
-            "R01-F01"
+          "execution_id": "INC-PAR",
+          "plan_revision": "1",
+          "task_id": "F",
+          "attempt_id": 1,
+          "phase": "integrated",
+          "base_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "worker_commit": "cccccccccccccccccccccccccccccccccccccccc",
+          "session_id": "fixture-worker-F",
+          "branch": "aidf/INC-PAR/F/1",
+          "worktree": "/example/project-worktrees/INC-PAR/F/1",
+          "result_ref": "execution/results/F/1.md",
+          "evidence_refs": [
+            "execution/logs/F/1/build.log"
           ]
         }
       ],
-      "outstanding_findings": [
-        "R01-F01"
-      ],
+      "integration_commit": "1111111111111111111111111111111111111111",
+      "integration_tree": "2222222222222222222222222222222222222222",
+      "attempts": {
+        "implementation": 1,
+        "fix": 0,
+        "reviews": 0,
+        "escalations": 0,
+        "max_fix": 2
+      },
+      "start_snapshot": null,
+      "current_snapshot": null,
+      "last_reviewed_snapshot": null,
+      "result_ref": "execution/results/F/1.md",
+      "reviews": [],
+      "outstanding_findings": [],
       "resolved_findings": [],
-      "evidence": [
-        {
-          "step": "build",
-          "profile": "default",
-          "step_sha256": "24caecf427c745ca13259864baebb361254690db4df8edaf27006ada4f0d147df",
-          "status": "passed",
-          "exit_code": 0,
-          "snapshot": "322ad3dd8d52b5601ac906e763d3248a0bca2433",
-          "log_ref": "execution/logs/T01-build-1.log",
-          "tests_total": null,
-          "tests_failed": null,
-          "duration_seconds": 0.0,
-          "at": "2026-01-15T10:00:00Z"
-        }
-      ],
-      "failure_cause": "implementation_defect",
+      "evidence": [],
+      "failure_cause": null,
       "blocker": null,
       "resume_phase": null,
-      "touched_files": [
-        "src/c.txt"
-      ],
-      "next_action": "worker fixes, then submit",
-      "completed_at": null
+      "touched_files": [],
+      "next_action": "none",
+      "completed_at": null,
+      "plan_contract_sha256": "5555555555555555555555555555555555555555555555555555555555555555"
     },
-    "T02": {
-      "phase": "pending",
-      "workstream": "backend",
+    "A": {
+      "phase": "implemented",
+      "workstream": "core",
       "worker": "worker-strong",
       "reasoning": "medium",
       "reviewer": "reviewer",
-      "reviewer_reasoning": "medium",
+      "reviewer_reasoning": "high",
+      "review_policy": "full",
+      "validation_profile": "default",
+      "worker_session": "fixture-worker-A",
+      "reviewer_session": null,
+      "actual_model": null,
+      "actual_reasoning": null,
+      "spec_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "context_identities": {
+        "project:docs/contract.md": "git-blob:dddddddddddddddddddddddddddddddddddddddd"
+      },
+      "current_attempt": 1,
+      "attempt_history": [
+        {
+          "execution_id": "INC-PAR",
+          "plan_revision": "1",
+          "task_id": "A",
+          "attempt_id": 1,
+          "phase": "implemented",
+          "base_commit": "1111111111111111111111111111111111111111",
+          "worker_commit": "3333333333333333333333333333333333333333",
+          "session_id": "fixture-worker-A",
+          "branch": "aidf/INC-PAR/A/1",
+          "worktree": "/example/project-worktrees/INC-PAR/A/1",
+          "result_ref": "execution/results/A/1.md",
+          "evidence_refs": [
+            "execution/logs/A/1/build.log"
+          ]
+        }
+      ],
+      "integration_commit": null,
+      "integration_tree": null,
+      "attempts": {
+        "implementation": 1,
+        "fix": 0,
+        "reviews": 0,
+        "escalations": 0,
+        "max_fix": 2
+      },
+      "start_snapshot": null,
+      "current_snapshot": null,
+      "last_reviewed_snapshot": null,
+      "result_ref": "execution/results/A/1.md",
+      "reviews": [],
+      "outstanding_findings": [],
+      "resolved_findings": [],
+      "evidence": [],
+      "failure_cause": null,
+      "blocker": null,
+      "resume_phase": null,
+      "touched_files": [],
+      "next_action": "integrate",
+      "completed_at": null,
+      "plan_contract_sha256": "6666666666666666666666666666666666666666666666666666666666666666"
+    },
+    "B": {
+      "phase": "pending",
+      "workstream": "core",
+      "worker": "worker-strong",
+      "reasoning": "medium",
+      "reviewer": "reviewer",
+      "reviewer_reasoning": "high",
       "review_policy": "full",
       "validation_profile": "default",
       "worker_session": null,
       "reviewer_session": null,
       "actual_model": null,
       "actual_reasoning": null,
-      "plan_contract_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "spec_sha256": "899adb1e5b30924d30b8d7295accd79b0343ad228100cda45d47b474b26b9b6a",
+      "spec_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "context_identities": {
+        "project:docs/contract.md": "git-blob:dddddddddddddddddddddddddddddddddddddddd"
+      },
+      "current_attempt": null,
+      "attempt_history": [],
+      "integration_commit": null,
+      "integration_tree": null,
       "attempts": {
         "implementation": 0,
         "fix": 0,
@@ -230,11 +252,59 @@
       "resume_phase": null,
       "touched_files": [],
       "next_action": "start",
-      "completed_at": null
+      "completed_at": null,
+      "plan_contract_sha256": "7777777777777777777777777777777777777777777777777777777777777777"
+    },
+    "C": {
+      "phase": "pending",
+      "workstream": "core",
+      "worker": "worker-strong",
+      "reasoning": "medium",
+      "reviewer": "reviewer",
+      "reviewer_reasoning": "high",
+      "review_policy": "full",
+      "validation_profile": "default",
+      "worker_session": null,
+      "reviewer_session": null,
+      "actual_model": null,
+      "actual_reasoning": null,
+      "spec_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "context_identities": {
+        "project:docs/contract.md": "git-blob:dddddddddddddddddddddddddddddddddddddddd"
+      },
+      "current_attempt": null,
+      "attempt_history": [],
+      "integration_commit": null,
+      "integration_tree": null,
+      "attempts": {
+        "implementation": 0,
+        "fix": 0,
+        "reviews": 0,
+        "escalations": 0,
+        "max_fix": 2
+      },
+      "start_snapshot": null,
+      "current_snapshot": null,
+      "last_reviewed_snapshot": null,
+      "result_ref": null,
+      "reviews": [],
+      "outstanding_findings": [],
+      "resolved_findings": [],
+      "evidence": [],
+      "failure_cause": null,
+      "blocker": null,
+      "resume_phase": null,
+      "touched_files": [],
+      "next_action": "start",
+      "completed_at": null,
+      "plan_contract_sha256": "8888888888888888888888888888888888888888888888888888888888888888"
     }
   },
   "task_order": [
-    "T01",
-    "T02"
-  ]
+    "F",
+    "A",
+    "B",
+    "C"
+  ],
+  "package_contract_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
 }

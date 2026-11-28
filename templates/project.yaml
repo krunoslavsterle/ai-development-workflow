@@ -1,8 +1,8 @@
-# AI Development Framework project configuration (schema v1).
+# AI Development Framework project configuration (schema v2).
 # Project-owned: framework updates never overwrite this file.
 # Reference: .ai-framework/docs/CONFIGURATION.md · Validate: .ai-framework/scripts/aidf config validate
 # Never store API keys, tokens or other secrets here.
-schema_version: 1
+schema_version: 2
 
 project:
   name: MyProject
@@ -58,6 +58,7 @@ workflow:
 
 execution:
   directory: .agent-work/
+  max_parallel_agents: 4
   snapshot_exclude: []
 
 retention:

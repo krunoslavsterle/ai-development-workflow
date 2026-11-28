@@ -16,9 +16,6 @@ DISTRIBUTION_PATHS = (
     "install.sh", "update.sh", "VERSION", "installer", "agents",
     "skills", "templates", "schemas", "scripts", "docs",
 )
-INCREMENT_EXAMPLE = (
-    SOURCE_ROOT / "examples/dotnet-service/agent-work-example/increments/INC-007"
-)
 
 
 def run(cwd, env, *args):
@@ -141,17 +138,67 @@ class InstalledCliTestCase(unittest.TestCase):
         )
         return package["execution_id"], self.project / package["package"]
 
-    def increment(self, *, approved=True):
-        execution_id = "INC-007"
+    def _increment(self, execution_id, tasks, *, approved=True):
         package = self.project / ".agent-work/increments" / execution_id
-        shutil.copytree(INCREMENT_EXAMPLE, package)
-        manifest_path = package / "manifest.yaml"
-        manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
-        manifest["repository"]["base_commit"] = self.base_commit
-        manifest["source"]["approval_ref"] = "Fixture approver: INC-007 revision 1" if approved else None
-        manifest.pop("integration")
-        self.write_yaml(manifest_path, manifest)
+        (package / "tasks").mkdir(parents=True)
+        (package / "implementation-plan.md").write_text(f"# Plan for {execution_id}\n", encoding="utf-8")
+        (package / "context.md").write_text("# Shared fixture context\n", encoding="utf-8")
+        manifest = {
+            "schema_version": 2,
+            "framework_version": (SOURCE_ROOT / "VERSION").read_text(encoding="utf-8").strip(),
+            "mode": "increment",
+            "execution_id": execution_id,
+            "title": f"Fixture {execution_id}",
+            "source": {
+                "provider": "local", "increment_id": execution_id, "plan_revision": "1",
+                "approval_ref": f"Fixture approver: {execution_id} revision 1" if approved else None,
+            },
+            "repository": {"base_commit": self.base_commit},
+            "defaults": {"review_policy": "full", "validation_profile": "default"},
+            "workstreams": {"export": {"worker": "worker-strong"}},
+            "integration": {"review": {"reviewer": "reviewer", "focus": ["context.md"]}},
+            "tasks": tasks,
+        }
+        for task in tasks:
+            (package / task["specification"]).write_text(f"# {task['title']}\n", encoding="utf-8")
+        self.write_yaml(package / "manifest.yaml", manifest)
         return execution_id, package
+
+    @staticmethod
+    def _task(task_id, title, scope, dependency_reasons, **overrides):
+        return {
+            "id": task_id, "title": title, "specification": f"tasks/{task_id}.md",
+            "workstream": "export", "depends_on": list(dependency_reasons),
+            "dependency_reasons": dependency_reasons, "scope": scope,
+            "required_context": ["context.md"], "optional_context": [],
+            **overrides,
+        }
+
+    def increment(self, *, approved=True):
+        return self._increment("INC-007", [
+            self._task("T01", "PDF rendering service", ["app.txt", "src/"], {}),
+            self._task("T02", "Export endpoint", ["app.txt", "src/"], {"T01": "Use the rendering service"},
+                       worker="worker-weak"),
+        ], approved=approved)
+
+    def parallel_increment(self, *, approved=True, max_parallel_agents=4):
+        config_path = self.project / ".ai-framework/project.yaml"
+        config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        config["execution"]["max_parallel_agents"] = max_parallel_agents
+        self.write_yaml(config_path, config)
+        routes = [
+            ("F", "Define the shared contract", "src/contract.txt", {}),
+            ("A", "Write the first result", "src/a.txt", {"F": "Use the shared output format"}),
+            ("B", "Write the independent result", "src/b.txt", {"F": "Use the shared output format"}),
+            ("C", "Consume A's integrated result", "src/c.txt", {"A": "Read A's committed result"}),
+        ]
+        return self._increment("INC-PAR", [
+            self._task(task_id, title, [path], dependencies,
+                       required_context=["context.md", "project:app.txt"],
+                       skills=[{"path": ".agents/skills/implement-task/SKILL.md", "reason": "Read the task procedure"}],
+                       checks=["build", "test"])
+            for task_id, title, path, dependencies in routes
+        ], approved=approved)
 
     def write_artifact(self, ref, text):
         (self.project / ref).write_text(text, encoding="utf-8")

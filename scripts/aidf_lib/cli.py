@@ -20,9 +20,10 @@ from .packages import (
     Ctx, cleanup, closeout, init_increment, init_standalone, locate, make_ctx, new_id, package_event,
     prepare, status_summary, sync_event, validate_package,
 )
+from .review import integration_review
 from .state import FAILURE_CAUSES, TASK_EVENTS, load_state
 from .tasks import (
-    checkpoint_cmd, diff_cmd, integration_review, next_tasks, resume_cmd, set_session, snapshot_cmd,
+    checkpoint_cmd, diff_cmd, next_tasks, resume_cmd, set_session, snapshot_cmd,
     task_event, task_info,
 )
 
@@ -85,6 +86,7 @@ def build_parser() -> argparse.ArgumentParser:
     task.add_argument("--cause", choices=sorted(FAILURE_CAUSES))
     task.add_argument("--reason")
     task.add_argument("--next-action")
+    task.add_argument("--attempt", type=int, help="task attempt ID")
     task.add_argument("--attempted", help="attempted solutions (block)")
     task.add_argument("--worker")
     task.add_argument("--reasoning")
@@ -270,7 +272,7 @@ def dispatch(args) -> dict:
         opts = {"findings": _csv(args.findings) if args.findings is not None else None, "cause": args.cause, "reason": args.reason,
                 "next_action": args.next_action, "attempted": args.attempted, "worker": args.worker,
                 "reasoning": args.reasoning, "session": args.session, "full": args.full,
-                "evidence": args.evidence, "by": args.by}
+                "evidence": args.evidence, "by": args.by, "attempt": args.attempt}
         return task_event(ctx, args.execution_id, tasks, event, opts)
     if cmd == "session":
         return set_session(ctx, args.execution_id, args.task, args.role, args.session_id, args.model,

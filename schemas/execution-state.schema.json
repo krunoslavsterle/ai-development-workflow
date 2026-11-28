@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ai-development-framework/schemas/execution-state.schema.json",
-  "title": "AI Development Framework execution state (schema v1)",
+  "title": "AI Development Framework execution state (schema v2)",
   "description": "Structure of execution/state.json. Written only by `aidf`; transition rules are enforced by the helper (docs/HELPER.md).",
   "type": "object",
   "required": ["schema_version", "framework_version", "execution_id", "mode", "status", "plan_revision",
@@ -9,7 +9,7 @@
                "approval", "acceptance", "blocker", "next_action", "sessions", "pending_sync", "integration",
                "closeout", "history", "tasks", "task_order"],
   "properties": {
-    "schema_version": {"const": 1},
+    "schema_version": {"const": 2},
     "framework_version": {"type": "string"},
     "execution_id": {"type": "string"},
     "mode": {"enum": ["increment", "standalone"]},
@@ -30,12 +30,17 @@
     },
     "acceptance": {
       "type": "object",
-      "required": ["required", "ref", "manual_checks", "at"],
+      "required": ["required", "ref", "manual_checks", "at", "review_id", "commit", "tree", "plan_revision", "evidence_refs"],
       "properties": {
         "required": {"type": "boolean"},
         "ref": {"type": ["string", "null"]},
         "manual_checks": {"type": "array", "items": {"type": "string"}},
         "snapshot": {"type": ["string", "null"]},
+        "review_id": {"type": ["string", "null"]},
+        "commit": {"$ref": "#/$defs/nullable_oid"},
+        "tree": {"$ref": "#/$defs/nullable_oid"},
+        "plan_revision": {"type": ["string", "null"]},
+        "evidence_refs": {"$ref": "#/$defs/refs"},
         "at": {"type": ["string", "null"]}
       }
     },
@@ -74,8 +79,12 @@
     },
     "integration": {
       "type": "object",
-      "required": ["review_required", "reviews", "outstanding_findings", "evidence"],
+      "required": ["review_required", "reviews", "outstanding_findings", "evidence", "branch", "commit", "tree", "intent"],
       "properties": {
+        "branch": {"type": ["string", "null"]},
+        "commit": {"$ref": "#/$defs/nullable_oid"},
+        "tree": {"$ref": "#/$defs/nullable_oid"},
+        "intent": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/intent"}]},
         "review_required": {"type": "boolean"},
         "reviews": {"type": "array", "items": {"$ref": "#/$defs/review"}},
         "outstanding_findings": {"type": "array", "items": {"type": "string"}},
@@ -91,6 +100,54 @@
     "tasks": {"type": "object", "additionalProperties": {"$ref": "#/$defs/task"}}
   },
   "$defs": {
+    "oid": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"},
+    "nullable_oid": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/oid"}]},
+    "refs": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "attempt": {
+      "type": "object",
+      "required": ["execution_id", "plan_revision", "task_id", "attempt_id", "phase", "base_commit",
+                   "branch", "worktree", "session_id", "worker_commit", "result_ref", "evidence_refs"],
+      "properties": {
+        "execution_id": {"type": "string", "minLength": 1},
+        "plan_revision": {"type": "string", "minLength": 1},
+        "task_id": {"type": "string", "minLength": 1},
+        "attempt_id": {"type": "integer", "minimum": 1},
+        "phase": {"enum": ["reserved", "running", "implemented", "integrated", "blocked"]},
+        "base_commit": {"$ref": "#/$defs/oid"},
+        "branch": {"type": "string", "minLength": 1},
+        "worktree": {"type": "string", "pattern": "^/"},
+        "session_id": {"type": ["string", "null"], "minLength": 1},
+        "worker_commit": {"$ref": "#/$defs/nullable_oid"},
+        "result_ref": {"type": ["string", "null"], "minLength": 1},
+        "evidence_refs": {"$ref": "#/$defs/refs"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"phase": {"enum": ["running", "implemented", "integrated"]}}},
+          "then": {"properties": {"session_id": {"type": "string"}}}
+        },
+        {
+          "if": {"properties": {"phase": {"enum": ["implemented", "integrated"]}}},
+          "then": {"properties": {"worker_commit": {"$ref": "#/$defs/oid"}, "result_ref": {"type": "string"}}}
+        }
+      ]
+    },
+    "intent": {
+      "type": "object",
+      "required": ["task_id", "plan_revision", "attempt_id", "branch", "before", "candidate_commit",
+                   "candidate_tree", "worker_commit", "status"],
+      "properties": {
+        "task_id": {"type": "string", "minLength": 1},
+        "plan_revision": {"type": "string", "minLength": 1},
+        "attempt_id": {"type": "integer", "minimum": 1},
+        "branch": {"type": "string", "minLength": 1},
+        "before": {"$ref": "#/$defs/oid"},
+        "candidate_commit": {"$ref": "#/$defs/oid"},
+        "candidate_tree": {"$ref": "#/$defs/oid"},
+        "worker_commit": {"$ref": "#/$defs/oid"},
+        "status": {"enum": ["pending", "applied"]}
+      }
+    },
     "blocker_or_null": {
       "anyOf": [
         {"type": "null"},
@@ -123,8 +180,8 @@
         "type": {"enum": ["full", "delta"]},
         "base": {"type": "string"},
         "target": {"type": "string"},
-        "verdict": {"enum": [null, "PASS", "FAIL", "ABORTED"]},
-        "reviewer_session": {"type": "string"},
+        "verdict": {"enum": [null, "PASS", "FAIL", "APPROVED", "BLOCKED", "ABORTED"]},
+        "reviewer_session": {"type": ["string", "null"]},
         "blocking": {"type": "array", "items": {"type": "string"}},
         "disputed": {"type": "array", "items": {"type": "string"}},
         "scope_expansion_reason": {"type": "string"}
@@ -134,10 +191,17 @@
       "type": "object",
       "required": ["phase", "workstream", "worker", "reasoning", "reviewer", "review_policy", "attempts",
                    "start_snapshot", "current_snapshot", "last_reviewed_snapshot", "reviews",
-                   "outstanding_findings", "evidence", "blocker", "next_action"],
+                   "outstanding_findings", "evidence", "blocker", "next_action", "context_identities",
+                   "current_attempt", "attempt_history", "integration_commit", "integration_tree"],
       "properties": {
         "phase": {"enum": ["pending", "implementing", "awaiting_review", "reviewing", "changes_requested",
-                           "fixing", "validating", "completed", "blocked"]},
+                           "fixing", "validating", "completed", "blocked", "reserved", "running",
+                           "implemented", "integrated", "fix-needed"]},
+        "context_identities": {"type": "object", "additionalProperties": {"type": "string"}},
+        "current_attempt": {"type": ["integer", "null"], "minimum": 1},
+        "attempt_history": {"type": "array", "items": {"$ref": "#/$defs/attempt"}},
+        "integration_commit": {"$ref": "#/$defs/nullable_oid"},
+        "integration_tree": {"$ref": "#/$defs/nullable_oid"},
         "workstream": {"type": "string"},
         "worker": {"type": "string"},
         "reasoning": {"type": "string"},

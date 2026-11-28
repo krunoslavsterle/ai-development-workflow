@@ -6,13 +6,17 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from . import framework_version, gitops
-from .common import AidfError, atomic_write_text, dump, now_iso, safe_join, split_front_matter
+from .common import AidfError, atomic_write_text, dump, now_iso, safe_join
 from .config import REASONING_LEVELS, is_worker, model_profile
 from .models import spawn_parameters
-from .manifest import resolve_ref, validate_manifest
+from .manifest import owns_path, resolve_ref, validate_manifest
 from .packages import (
     Ctx, completion_issue, integration_review_issue, load_prepared_plan,
     locate, pending_sync_ids, plan_issues, read_writer, require_writer, validation_guard,
+)
+from .review import (
+    _bind_reviewer, _read_review_result, _require_independent_reviewer,
+    _review_metadata, _was_reviewer, _worker_sessions,
 )
 from .state import (
     FAILURE_CAUSES, TASK_EVENTS, check_package_running, evidence_gate, guard_phase, has_validation_finding, invalidate_package_completion, latest_review,
@@ -94,7 +98,12 @@ def task_brief(ctx: Ctx, pkg: Path, mode: str, state: dict, rt: dict, task_id: s
         "workstream": task["workstream"],
         **_task_paths(ctx, pkg, rt),
         "result_ref": ctx.rel(pkg / result_ref(mode, task_id)),
-        "worker_validation_steps": [s["name"] for s in profile["steps"] if s["owner"] == "worker"],
+        "worker_validation_steps": [s["name"] for s in profile["steps"]
+                                    if s["owner"] == "worker" and s["name"] in rt["checks"]],
+        "plan_revision": state["plan_revision"],
+        "context_identities": rt["context_identities"],
+        "skills": rt["skills"],
+        "checks": rt["checks"],
     }
     worker_skill = ((ctx.cfg["agents"]["extensions"] or {}).get(task["worker"]) or {}).get("skill")
     if worker_skill:
@@ -277,6 +286,8 @@ def task_info(ctx: Ctx, execution_id: str, task_id: str | None) -> dict:
 def task_event(ctx: Ctx, execution_id: str, task_ids: list[str], event: str, opts: dict) -> dict:
     if event not in TASK_EVENTS:
         raise AidfError(f"unknown task event: {event}")
+    if event == "integrate":
+        raise AidfError("task integration is unavailable in this development build")
     pkg, mode = locate(ctx, execution_id)
     needs_writer = event in ("start", "submit", "resubmit", "fix-start", "complete", "review-start", "reopen")
     snapshot_needed = event in ("submit", "resubmit", "review-start", "review-pass", "review-fail", "complete")
@@ -364,77 +375,6 @@ def _new_task_review_round(pkg: Path, mode: str, state: dict, resolved: dict, ta
     return {"id": f"R{number:02d}", "ref": ref}
 
 
-def _review_metadata(state: dict, review: dict, scope: list[str] | str) -> dict:
-    return {"execution_id": state["execution_id"], "review_id": review["id"], "tasks": scope,
-            "reviewed_snapshot": review["target"]}
-
-
-def _read_review_result(pkg: Path, state: dict, review: dict, scope: list[str] | str,
-                        current: str, verdict: str, requested_findings: list[str] | None) -> list[str]:
-    if current != review["target"]:
-        raise AidfError("working tree changed during the review; the review is not bound to the current snapshot",
-                        reviewed=review["target"], current=current)
-    path = safe_join(pkg, review["ref"])
-    if not path.is_file():
-        raise AidfError(f"review result missing: {review['ref']}")
-    try:
-        metadata, _ = split_front_matter(path.read_text(encoding="utf-8"))
-    except (AidfError, OSError, UnicodeError) as exc:
-        raise AidfError(f"cannot read review front matter at {review['ref']}: {exc}") from exc
-    if not metadata:
-        raise AidfError(f"review result requires YAML front matter: {review['ref']}")
-    for key, expected in _review_metadata(state, review, scope).items():
-        actual = metadata.get(key)
-        # Task ordering in a batch does not change its scope.
-        if key == "tasks" and isinstance(actual, list) and all(isinstance(tid, str) for tid in actual):
-            actual = sorted(actual)
-        if actual != expected:
-            raise AidfError(f"review front matter {key} does not match the active round", expected=expected)
-    if metadata.get("verdict") != verdict:
-        raise AidfError(f"review front matter verdict does not match requested {verdict}")
-    findings = metadata.get("blocking_finding_ids")
-    if not isinstance(findings, list) or not all(isinstance(fid, str) and fid.strip() for fid in findings):
-        raise AidfError("review front matter blocking_finding_ids must be a list of finding IDs")
-    if len(findings) != len(set(findings)):
-        raise AidfError("review front matter blocking_finding_ids contains duplicates")
-    if bool(findings) != (verdict == "FAIL"):
-        requirement = "nonempty" if verdict == "FAIL" else "empty"
-        raise AidfError(f"review front matter blocking_finding_ids must be {requirement} for {verdict}")
-    if requested_findings is not None and set(requested_findings) != set(findings):
-        raise AidfError("--findings does not match review front matter blocking_finding_ids")
-    return findings
-
-
-def _worker_sessions(state: dict, task_ids: list[str]) -> set[str]:
-    sessions = {entry["session_id"] for entry in state["sessions"]["workstreams"].values()
-                if entry.get("status") == "active" and entry.get("session_id")}
-    sessions.update(state["tasks"][task_id]["worker_session"] for task_id in task_ids)
-    sessions.update(event["session"] for event in state["history"]
-                    if event.get("event") == "session" and event.get("role") == "worker"
-                    and event.get("task") in task_ids and event.get("session"))
-    sessions.discard(None)
-    return sessions
-
-
-def _require_independent_reviewer(state: dict, task_ids: list[str], session_id: str | None) -> None:
-    if not session_id:
-        raise AidfError("register the reviewer session for this round before recording a verdict")
-    if session_id in _worker_sessions(state, task_ids):
-        raise AidfError("reviewer session must be independent of current and previous worker sessions")
-
-
-def _was_reviewer(state: dict, task_id: str, session_id: str) -> bool:
-    task = state["tasks"][task_id]
-    reviews = task["reviews"] + state["integration"]["reviews"]
-    return (
-        session_id == task["reviewer_session"]
-        or any(review.get("reviewer_session") == session_id for review in reviews)
-        or any(event.get("task") == task_id and event.get("event") == "session"
-               and event.get("role") == "reviewer" and event.get("session") == session_id
-               for event in state["history"])
-    )
-
-
 def _assign_worker(state: dict, task_id: str, session_id: str,
                    model: str | None = None, reasoning: str | None = None) -> None:
     task = state["tasks"][task_id]
@@ -442,12 +382,6 @@ def _assign_worker(state: dict, task_id: str, session_id: str,
         raise AidfError("worker session must be independent of the reviewer sessions for this task")
     task.update(worker_session=session_id, actual_model=model, actual_reasoning=reasoning)
     record(state, "session", task_id, role="worker", session=session_id, model=model, reasoning=reasoning)
-
-
-def _bind_reviewer(review: dict, session_id: str) -> None:
-    if review.get("reviewer_session") not in (None, session_id):
-        raise AidfError("reviewer session is already bound to this round; start a new review to replace it")
-    review["reviewer_session"] = session_id
 
 
 def _start(ctx, pkg, mode, state, task_id, task, resolved, current, opts, task_ids, _round):
@@ -482,7 +416,11 @@ def _submit(ctx, pkg, mode, state, task_id, task, resolved, current, opts, task_
     base = task["start_snapshot"]
     changes = gitops.changed_files(ctx.root, base, current) if base else []
     scope = resolved[task_id].get("scope") or []
-    outside = [c["path"] for c in changes if scope and not gitops.matches_any(c["path"], scope)]
+    check_scope = mode == "increment" or bool(scope)
+    outside = [c["path"] for c in changes
+               if check_scope and not any(owns_path(entry, c["path"]) for entry in scope)]
+    if outside and mode == "increment":
+        raise AidfError(f"task {task_id} changed files outside its approved scope", outside_scope=outside)
     task["touched_files"] = sorted({*task["touched_files"], *(c["path"] for c in changes)})
     task["current_snapshot"] = current
     task["result_ref"] = ref
@@ -784,54 +722,6 @@ _HANDLERS = {
 
 
 # --------------------------------------------------------------------------- integration review
-
-def integration_review(ctx: Ctx, execution_id: str, action: str, opts: dict) -> dict:
-    pkg, mode = locate(ctx, execution_id)
-    current = ctx.snapshot()
-    with mutate(pkg) as state:
-        manifest = load_prepared_plan(ctx, pkg, mode, state)
-        review_cfg = (manifest.get("integration") or {}).get("review")
-        if not review_cfg:
-            raise AidfError("this package defines no integration review")
-        check_package_running(state, f"integration {action}")
-        integ = state["integration"]
-        if action == "start":
-            if any(t["phase"] != "completed" for t in state["tasks"].values()):
-                raise AidfError("integration review requires all tasks to be completed")
-            if integ["reviews"] and integ["reviews"][-1]["verdict"] is None:
-                integ["reviews"][-1].update(verdict="ABORTED", finished_at=now_iso())
-            round_no = len(integ["reviews"]) + 1
-            ref = f"execution/reviews/integration-R{round_no:02d}.md"
-            integ["reviews"].append({"id": f"IR{round_no:02d}", "ref": ref, "base": state["baseline_snapshot"],
-                                     "target": current, "verdict": None, "started_at": now_iso()})
-            record(state, "integration-review-start", None, review=f"IR{round_no:02d}")
-            reviewer = review_cfg.get("reviewer", "reviewer")
-            focus = [ctx.rel(resolve_ref(ctx.root, pkg, f, ctx.exec_root)) for f in (review_cfg.get("focus") or [])]
-            return {"ok": True, "review_id": f"IR{round_no:02d}", "review_ref": ctx.rel(pkg / ref),
-                    "review_type": "integration", "focus": focus,
-                    "review_metadata": _review_metadata(state, integ["reviews"][-1], "integration"),
-                    "plan": ctx.rel(pkg / "implementation-plan.md"),
-                    "diff_command": f"git diff {state['baseline_snapshot']} {current}",
-                    "spawn": spawn_parameters(ctx, reviewer, review_cfg.get("reasoning", "high"))}
-        if not integ["reviews"] or integ["reviews"][-1]["verdict"] is not None:
-            raise AidfError("no integration review in progress")
-        review = integ["reviews"][-1]
-        _require_independent_reviewer(state, list(state["tasks"]), review.get("reviewer_session"))
-        verdict = "PASS" if action == "pass" else "FAIL"
-        findings = _read_review_result(pkg, state, review, "integration", current, verdict, opts.get("findings"))
-        review["verdict"] = verdict
-        review["finished_at"] = now_iso()
-        if action == "fail":
-            integ["outstanding_findings"] = findings
-            review["blocking"] = findings
-        else:
-            integ["outstanding_findings"] = []
-        record(state, f"integration-review-{action}", None, review=review["id"])
-        out = {"ok": True, "review_id": review["id"], "verdict": review["verdict"]}
-        if action == "fail":
-            out["next_action"] = "reopen the affected tasks with --findings, fix, then re-run the integration review"
-        return out
-
 
 # --------------------------------------------------------------------------- sessions
 

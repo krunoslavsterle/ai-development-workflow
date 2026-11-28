@@ -1,6 +1,6 @@
 ---
-# Execution metadata (schema v1). Validate with: .ai-framework/scripts/aidf validate {{EXECUTION_ID}}
-schema_version: 1
+# Execution metadata (schema v2). Validate with: .ai-framework/scripts/aidf validate {{EXECUTION_ID}}
+schema_version: 2
 framework_version: "{{FRAMEWORK_VERSION}}"
 execution_id: "{{EXECUTION_ID}}"
 base_commit: "{{BASE_COMMIT}}"
@@ -14,7 +14,9 @@ review_policy: {{REVIEW_POLICY}}
 validation_profile: {{VALIDATION_PROFILE}}
 required_context: []            # e.g. [context.md] or ["project:docs/architecture/systems/x.md"]
 optional_context: []
-scope: []                       # optional expected path globs, e.g. ["src/Billing/**"]
+scope: []                       # optional, e.g. [src/Billing/]
+skills: []                      # e.g. [{path: .agents/skills/example/SKILL.md, reason: review the query contract}]
+# checks: [build, test]
 ---
 
 # {{TITLE}}

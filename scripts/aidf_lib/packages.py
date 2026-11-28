@@ -18,7 +18,7 @@ from .common import (
 )
 from .config import execution_dir, load_config
 from .models import spawn_parameters
-from .manifest import PROJECT_PREFIX, resolve_ref, validate_manifest
+from .manifest import resolve_ref, validate_manifest
 from .state import (
     UNFINISHED, apply_package_transition, evidence_gate, invalidate_package_completion, load_state, mutate, new_state,
     new_task_state, next_action_for, package_gate_steps, record, save_state, state_path, validate_state,
@@ -249,27 +249,27 @@ def _contract_hash(data: dict) -> str:
     return sha256_bytes(json.dumps(data, sort_keys=True, default=str).encode("utf-8"))
 
 
-def _local_context_hashes(ctx: Ctx, pkg: Path, refs: list[str]) -> dict:
-    return {ref: sha256_file(resolve_ref(ctx.root, pkg, ref, ctx.exec_root))
-            for ref in refs if not ref.startswith(PROJECT_PREFIX)}
-
-
 def _plan_inputs(ctx: Ctx, pkg: Path, mode: str, manifest: dict) -> tuple[dict, dict, str]:
     specs = _spec_hashes(ctx, pkg, manifest)
     overview = pkg / "implementation-plan.md"
     overview_sha = sha256_file(overview) if mode == "increment" and overview.is_file() else None
+    base = manifest["repository"]["base_commit"]
     contracts = {
         task_id: _contract_hash({
-            "task": task, "spec": specs[task_id], **({"overview": overview_sha} if overview_sha else {}),
-            "context": _local_context_hashes(ctx, pkg, task["required_context"]),
+            "task": task, "spec": specs[task_id], "base_commit": base, "overview": overview_sha,
         })
         for task_id, task in manifest["_resolved"].items()
     }
     integration = manifest.get("integration") or {}
+    focus = (integration.get("review") or {}).get("focus") or []
+    profile, steps = package_gate_steps(ctx.cfg, {}, manifest)
     package_contract = _contract_hash({
+        "base_commit": base,
         "overview": overview_sha,
         "integration": integration,
-        "focus": _local_context_hashes(ctx, pkg, (integration.get("review") or {}).get("focus") or []),
+        "focus": {ref: manifest["_context_identities"][ref] for ref in focus},
+        "validation_profile": profile,
+        "validation_steps": steps,
     })
     return specs, contracts, package_contract
 
@@ -362,17 +362,21 @@ def prepare(ctx: Ctx, execution_id: str, refresh: bool) -> dict:
 def _prepare(ctx: Ctx, execution_id: str, refresh: bool) -> dict:
     pkg, mode = locate(ctx, execution_id)
     manifest, errors, warnings = validate_manifest(ctx.root, ctx.cfg, pkg, mode)
+    if mode == "increment" and not (pkg / "implementation-plan.md").is_file():
+        errors.append("implementation-plan.md: missing")
     if errors:
         raise AidfError("package validation failed", errors=errors, warnings=warnings)
+    hashes, contracts, package_contract = _plan_inputs(ctx, pkg, mode, manifest)
+    base = manifest["repository"]["base_commit"]
+    pinned_tree = gitops.git(ctx.root, "rev-parse", f"{base}^{{tree}}").strip() if mode == "increment" else None
     for sub in ("execution/reviews", "execution/logs") + (("execution/results",) if mode == "increment" else ()):
         (pkg / sub).mkdir(parents=True, exist_ok=True)
-    hashes, contracts, package_contract = _plan_inputs(ctx, pkg, mode, manifest)
     msha = _manifest_sha(pkg, mode)
     if not state_path(pkg).exists():
         if refresh:
             raise AidfError("nothing to refresh: package has no execution state")
         state = new_state(execution_id=execution_id, mode=mode, manifest=manifest, cfg=ctx.cfg,
-                          spec_hashes=hashes, manifest_sha=msha, baseline_snapshot=ctx.snapshot())
+                          spec_hashes=hashes, manifest_sha=msha, baseline_snapshot=pinned_tree or ctx.snapshot())
         state["package_contract_sha256"] = package_contract
         for task_id, task in state["tasks"].items():
             task["plan_contract_sha256"] = contracts[task_id]
@@ -441,6 +445,7 @@ def _prepare(ctx: Ctx, execution_id: str, refresh: bool) -> dict:
                     record(state, "reopen", task_id, previous, task["phase"], reason=f"plan revision {new_rev}")
                     changes["reopened"].append(task_id)
             task["plan_contract_sha256"] = contracts[task_id]
+            task["context_identities"] = rt["context_identities"]
         if inputs_changed or new_rev != state["plan_revision"]:
             invalidate_package_completion(state, keep_snapshot=not (changes["reopened"] or changes["added"]))
             if state["status"] == "awaiting_acceptance":
@@ -451,6 +456,9 @@ def _prepare(ctx: Ctx, execution_id: str, refresh: bool) -> dict:
             state["integration"]["review_required"] = bool((manifest.get("integration") or {}).get("review"))
         state["task_order"] = list(manifest["_order"])
         state["plan_revision"] = new_rev
+        state["base_commit"] = base
+        if pinned_tree:
+            state["baseline_snapshot"] = pinned_tree
         state["manifest_sha256"] = msha
         state["package_contract_sha256"] = package_contract
         state["approval"]["ref"] = source.get("approval_ref")

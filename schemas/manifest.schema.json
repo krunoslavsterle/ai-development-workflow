@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ai-development-framework/schemas/manifest.schema.json",
-  "title": "AI Development Framework execution manifest (schema v1)",
+  "title": "AI Development Framework execution manifest (schema v2)",
   "description": "Structure of increments/<id>/manifest.yaml. Cross-references (dependencies, cycles, agents, profiles, files, Git baseline, approval) are checked by `aidf validate`.",
   "type": "object",
-  "required": ["schema_version", "framework_version", "mode", "execution_id", "source", "repository", "workstreams", "tasks"],
+  "required": ["schema_version", "framework_version", "mode", "execution_id", "source", "repository", "workstreams", "integration", "tasks"],
   "properties": {
-    "schema_version": {"const": 1},
-    "framework_version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+"},
+    "schema_version": {"const": 2},
+    "framework_version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][0-9A-Za-z.-]+)?$"},
     "mode": {"const": "increment"},
     "execution_id": {"$ref": "#/$defs/id"},
     "title": {"type": "string"},
@@ -25,7 +25,7 @@
     "repository": {
       "type": "object",
       "required": ["base_commit"],
-      "properties": {"base_commit": {"type": "string", "pattern": "^[0-9a-f]{7,64}$"}}
+      "properties": {"base_commit": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"}}
     },
     "defaults": {
       "allOf": [{"$ref": "#/$defs/overrides"}],
@@ -45,10 +45,12 @@
     },
     "integration": {
       "type": "object",
+      "required": ["review"],
       "properties": {
         "validation_profile": {"type": "string"},
         "review": {
           "type": "object",
+          "minProperties": 1,
           "properties": {
             "reviewer": {"type": "string"},
             "reasoning": {"$ref": "#/$defs/reasoning"},
@@ -63,16 +65,23 @@
       "items": {
         "allOf": [{"$ref": "#/$defs/overrides"}],
         "required": ["id", "specification", "workstream"],
+        "if": {"required": ["read_only"], "properties": {"read_only": {"const": true}}},
+        "then": {"properties": {"scope": {"maxItems": 0}}},
+        "else": {"required": ["scope"], "properties": {"scope": {"minItems": 1}}},
         "properties": {
           "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$"},
           "title": {"type": "string"},
           "specification": {"$ref": "#/$defs/ref"},
           "workstream": {"type": "string"},
           "depends_on": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+          "dependency_reasons": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}},
           "required_context": {"type": "array", "items": {"$ref": "#/$defs/ref"}},
           "optional_context": {"type": "array", "items": {"$ref": "#/$defs/ref"}},
           "review_batch": {"type": "string"},
-          "scope": {"type": "array", "items": {"type": "string"}},
+          "scope": {"type": "array", "items": {"$ref": "#/$defs/scope_path"}},
+          "read_only": {"type": "boolean", "default": false},
+          "skills": {"type": "array", "items": {"$ref": "#/$defs/skill"}},
+          "checks": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
           "source_ref": {"type": ["string", "null"]}
         }
       }
@@ -81,6 +90,19 @@
   "$defs": {
     "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},
     "ref": {"type": "string", "minLength": 1, "not": {"pattern": "(^/|(^|/)\\.\\.(/|$))"}},
+    "scope_path": {
+      "type": "string",
+      "minLength": 1,
+      "not": {"pattern": "(^/|^[A-Za-z]:|//|(^|/)\\.(\\.|git)?(/|$)|[?*\\[\\]\\\\\\x00-\\x1f\\x7f])"}
+    },
+    "skill": {
+      "type": "object",
+      "required": ["path", "reason"],
+      "properties": {
+        "path": {"type": "string", "pattern": "^\\.agents/skills/[^/]+/SKILL\\.md$"},
+        "reason": {"type": "string", "minLength": 1}
+      }
+    },
     "reasoning": {"enum": ["minimal", "low", "medium", "high", "xhigh"]},
     "overrides": {
       "type": "object",

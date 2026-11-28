@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ai-development-framework/schemas/project.schema.json",
-  "title": "AI Development Framework project configuration (schema v1)",
+  "title": "AI Development Framework project configuration (schema v2)",
   "description": "Editor/CI schema for .ai-framework/project.yaml. The authoritative validator is `aidf config validate`.",
   "type": "object",
   "required": ["schema_version", "project"],
   "properties": {
-    "schema_version": {"const": 1},
+    "schema_version": {"const": 2},
     "project": {
       "type": "object",
       "required": ["name"],
@@ -60,6 +60,7 @@
       "type": "object",
       "properties": {
         "directory": {"$ref": "#/$defs/relpath"},
+        "max_parallel_agents": {"type": "integer", "minimum": 1, "default": 4},
         "snapshot_exclude": {"type": "array", "items": {"type": "string"}}
       },
       "additionalProperties": false
