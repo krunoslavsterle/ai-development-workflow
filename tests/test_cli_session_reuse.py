@@ -20,7 +20,7 @@ class SessionReuseTests(IncrementFixture, InstalledCliTestCase):
         self.assertIn("runtime-confirmed absolute --cwd", mismatch["error"])
         mismatch = self.bind_worker(execution_id, brief, "W", expected_code=1, model="wrong-model")
         self.assertIn("differs from the reserved worker profile", mismatch["error"])
-        mismatch = self.bind_worker(execution_id, brief, "W", expected_code=1, reasoning="high")
+        mismatch = self.bind_worker(execution_id, brief, "W", expected_code=1, reasoning="medium")
         self.assertIn("differs from the reserved worker profile", mismatch["error"])
         self.assertEqual(self.read_state(package)["tasks"]["F"]["phase"], "reserved")
         self.bind_worker(execution_id, brief, "W")

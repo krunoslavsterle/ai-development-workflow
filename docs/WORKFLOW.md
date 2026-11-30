@@ -59,12 +59,13 @@ requires one.
    worktree and branch before dispatch. Register the actual worker session and cwd.
 4. Validate each committed attempt in its assigned worktree. Submit and integrate it.
    The integration checkpoint releases its dependents.
-5. Run the required validation on the final candidate and register an independent
-   integration reviewer. Route blockers to their owning tasks and review the fix delta.
+5. Open one full independent review and run the configured final candidate checks.
+   Route code blockers to their owning tasks. Confirm the test or procedure evidence
+   for each fix on the integrated candidate and repeat affected checks.
 6. Record required user acceptance, complete provider sync and retain evidence before
    safe cleanup.
 
-Prefer a fresh main Codex session per increment. See the `execute-increment` skill for
+Prefer a fresh main session per increment. See the `execute-increment` skill for
 the installed CLI commands. Standalone continues to use its task-level review, and
 Direct uses applicable project checks.
 
@@ -73,12 +74,12 @@ Direct uses applicable project checks.
 | Role | Agent | Owns | Never |
 |---|---|---|---|
 | Planner | `planner` | analysis, plan, tasks, context, package | implements project code, makes unapproved product decisions |
-| Orchestrator | `orchestrator` (usually the main session) | preflight, delegation, state, validation runs, retries, sync, closeout | implements or reviews when those roles are required, retells reports |
+| Orchestrator | Main session | preflight, delegation, state, validation runs, retries, sync, closeout | implements or reviews when those roles are required, retells reports |
 | Worker | `worker-weak`, `worker-strong`, project worker extensions | implementation, tests, worker validation, result file | widens scope, re-plans, queries the provider |
 | Reviewer | `reviewer`, project reviewer extensions | independent decision and findings for the assigned candidate or Standalone task | edits code, re-plans |
 
-Role instructions are behavioural. Codex subagents inherit the parent's sandbox, approval
-policy and tools, so they are not a security boundary (see `CODEX_COMPATIBILITY.md`).
+Role instructions describe agent behaviour. Enforce access and isolation through the
+harness and the assigned checkout. See [runtime compatibility](AGENT_DEFINITIONS.md).
 
 ## Gates (enforced by `aidf`)
 
@@ -88,7 +89,7 @@ policy and tools, so they are not a security boundary (see `CODEX_COMPATIBILITY.
 | Plan approval reference (if required) | `aidf prepare`, `aidf package start` |
 | Single writer per working tree | `aidf package start/resume`, writer-dependent transitions |
 | Dependencies integrated and a slot available | Increment `aidf task ... start` or `fix-start` |
-| Independent review on the final integrated candidate | Increment package gate |
+| One independent final review and verified resolutions for its blockers | Increment package gate |
 | Independent task review on the current snapshot when required | Standalone `aidf task ... complete` |
 | Required checks on the bound attempt or final candidate | Increment submit and package gates |
 | Required checks on the current snapshot | Standalone completion and package gates |
@@ -110,8 +111,10 @@ Agent status messages are claims. Only evidence recorded by `aidf` satisfies a g
 | Code and tests | Git |
 | Evidence and metrics after closeout | `retention.evidence_dir`, `retention.metrics_dir` |
 
-The execution workspace (`.agent-work/`, Git-ignored) is temporary. It is not documentation
-and not an archive: completed packages are removed after closeout.
+The execution workspace (`.agent-work/`, Git-ignored) is temporary. Normal Increment closeout
+archives the relevant results and removes clean worktrees and ignored generated outputs by
+default. Keep temporary drafts under the canonical package's `execution/scratch/` so they
+are removed with it. See [cleanup and retention](HELPER.md).
 
 ## Execution workspace
 
@@ -146,7 +149,7 @@ study system internals.
 | Place | Contains |
 |---|---|
 | `AGENTS.md` (project) | minimal project entry information and global rules |
-| `.codex/agents/*.toml` | role responsibilities and constraints |
+| `.codex/agents/*.toml`, `.pi/agents/*.md` | generated role responsibilities and constraints |
 | `SKILL.md` | activity procedure |
 | `.ai-framework/docs/*` | detailed contracts |
 | `.ai-framework/templates/*` | artifact structure |

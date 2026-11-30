@@ -52,7 +52,8 @@
         "reuse_reviewer_sessions": {"type": "boolean"},
         "default_review_policy": {"$ref": "#/$defs/review_policy"},
         "rereview": {"enum": ["delta", "full"]},
-        "reviewer_runs_validation": {"type": "boolean"}
+        "reviewer_runs_validation": {"type": "boolean"},
+        "write_e2e_tests": {"type": "boolean", "default": false}
       },
       "additionalProperties": false
     },
@@ -70,7 +71,9 @@
       "properties": {
         "evidence_dir": {"$ref": "#/$defs/relpath"},
         "metrics_dir": {"$ref": "#/$defs/relpath"},
-        "keep_logs": {"enum": ["none", "failed", "all"]}
+        "keep_logs": {"enum": ["none", "failed", "all"]},
+        "cleanup_after_closeout": {"type": "boolean", "default": true},
+        "generated_worktree_paths": {"type": "array", "items": {"$ref": "#/$defs/relpath"}}
       },
       "additionalProperties": false
     },
@@ -148,6 +151,8 @@
         "owner": {"enum": ["worker", "orchestrator", "reviewer", "closeout"]},
         "timeout_seconds": {"type": "integer", "minimum": 1},
         "required": {"type": "boolean"},
+        "inputs": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/relpath"}},
+        "exact_commit": {"type": "boolean"},
         "report": {
           "type": "object",
           "required": ["format", "path"],

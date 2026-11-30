@@ -37,7 +37,12 @@ class ReviewSessionTests(IncrementFixture, InstalledCliTestCase):
         self.aidf("task", execution_id, "review-pass")
 
     def test_previous_worker_stays_ineligible_after_escalation_close_and_resume(self):
-        execution_id, _ = self.standalone()
+        execution_id, package = self.standalone()
+        spec = package / "task.md"
+        _, front, body = spec.read_text().split("---\n", 2)
+        metadata = yaml.safe_load(front)
+        metadata.update(worker="worker-weak", reasoning="low")
+        spec.write_text(f"---\n{yaml.safe_dump(metadata)}---\n{body}")
         self.aidf("prepare", execution_id)
         self.aidf("package", execution_id, "start")
         _, brief = self.aidf("task", execution_id, "start")
@@ -85,13 +90,19 @@ class ReviewSessionTests(IncrementFixture, InstalledCliTestCase):
             bind(ctx, execution_id, opened, "another-reviewer")
 
 
-    def open_early_review(self, execution_id, package):
-        manifest_path = package / "manifest.yaml"
-        manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
-        manifest["integration"]["review"]["early_gate"] = "Review the shared fixture contract before dependent work."
-        self.write_yaml(manifest_path, manifest)
+    def open_final_review(self, execution_id, package):
         self.aidf("prepare", execution_id)
         self.aidf("package", execution_id, "start")
+        filenames = {"F": "src/contract.txt", "A": "src/a.txt", "B": "src/b.txt",
+                     "C": "src/c.txt", "T01": "app.txt", "T02": "src/endpoint.py"}
+        for task in self.read_state(package)["task_order"]:
+            brief = self.reserve(execution_id, task)
+            self.bind_worker(execution_id, brief, f"{execution_id}-worker-{task}")
+            self.worker_commit(brief, filenames[task])
+            self.validation_receipt(package, task, brief["cwd"], attempt=brief["attempt"])
+            args = ("task", execution_id, task)
+            self.aidf(*args, "submit", "--attempt", str(brief["attempt"]))
+            self.aidf(*args, "integrate", "--attempt", str(brief["attempt"]))
         return self.aidf("integration", execution_id, "start")[1]
 
     def reviewer_arguments(self, execution_id, brief, session):
@@ -109,13 +120,8 @@ class ReviewSessionTests(IncrementFixture, InstalledCliTestCase):
         config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
         config["workflow"]["single_writer"] = False
         self.write_yaml(config_path, config)
-        first_brief = self.open_early_review(*first)
-        second_brief = self.open_early_review(*second)
-
-        _, worker = self.aidf("task", first[0], "F", "start")
-        self.bind_worker(first[0], worker, "active-worker")
-        _, refused = self.aidf(*self.reviewer_arguments(second[0], second_brief, "active-worker"), expected_code=1)
-        self.assertIn("already assigned in this project", refused["error"])
+        first_brief = self.open_final_review(*first)
+        second_brief = self.open_final_review(*second)
 
         calls = [self.reviewer_arguments(first[0], first_brief, "one-reviewer"),
                  self.reviewer_arguments(second[0], second_brief, "one-reviewer")]
@@ -156,25 +162,20 @@ print(dump(result, True))
         self.assertEqual(result.returncode, expected_code, diagnostics(result))
         return json.loads(result.stdout)
 
-    def test_stale_and_lost_rounds_reconcile_then_release_review_reservation(self):
+    def test_frozen_and_lost_rounds_reconcile_then_release_review_reservation(self):
         execution_id, package = self.parallel_increment()
-        first = self.open_early_review(execution_id, package)
+        first = self.open_final_review(execution_id, package)
         _, bound = self.aidf(*self.reviewer_arguments(execution_id, first, "first-reviewer"))
         artifact = Path(bound["artifact"])
         front = yaml.safe_dump({**bound["review_metadata"], "verdict": "APPROVED",
                                 "findings": [], "resolutions": {}}, sort_keys=False)
-        artifact.write_text(f"---\n{front}---\n# Early review\n", encoding="utf-8")
+        artifact.write_text(f"---\n{front}---\n# Final review\n", encoding="utf-8")
 
-        worker = self.reserve(execution_id, "F")
-        self.bind_worker(execution_id, worker, "fixture-worker")
-        self.worker_commit(worker, "src/contract.txt")
-        self.aidf("run-validation", execution_id, "F", "--attempt", "1")
-        self.aidf("task", execution_id, "F", "submit", "--attempt", "1")
-        _, integrated = self.aidf("task", execution_id, "F", "integrate", "--attempt", "1")
-        self.aidf("integration", execution_id, "pass", expected_code=1)
-        _, stale = self.aidf("integration", execution_id, "start", expected_code=1)
-        self.assertEqual(stale["review_id"], first["review_id"])
-        self.assertIn("reconcile", stale["error"])
+        _, refused = self.aidf("task", execution_id, "F", "reopen", "--attempt", "1",
+                               "--reason", "Unrelated edit", expected_code=1)
+        self.assertIn("scope is frozen", refused["error"])
+        same = self.aidf("integration", execution_id, "start")[1]
+        self.assertEqual(same["review_id"], first["review_id"])
         self.aidf("session", execution_id, "--close", "first-reviewer", expected_code=1)
 
         self.reconcile_review(execution_id, first["review_id"], session="first-reviewer", stopped=False, expected_code=1)
@@ -182,10 +183,10 @@ print(dump(result, True))
         self.assertIsNone(self.read_state(package)["integration"]["reviews"][0]["verdict"])
         reconciled = self.reconcile_review(execution_id, first["review_id"], session="first-reviewer")
         self.assertEqual(reconciled["verdict"], "ABORTED")
-        self.assertEqual(artifact.read_text(encoding="utf-8"), f"---\n{front}---\n# Early review\n")
+        self.assertEqual(artifact.read_text(encoding="utf-8"), f"---\n{front}---\n# Final review\n")
 
         _, second = self.aidf("integration", execution_id, "start")
-        self.assertEqual(second["target_commit"], integrated["commit"])
+        self.assertEqual(second["target_commit"], first["target_commit"])
         self.assertNotEqual(second["review_id"], first["review_id"])
         self.aidf(*self.reviewer_arguments(execution_id, second, "lost-reviewer"))
         self.assertEqual(self.reconcile_review(execution_id, first["review_id"], session="first-reviewer"), reconciled)

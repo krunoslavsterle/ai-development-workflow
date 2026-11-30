@@ -11,7 +11,7 @@
     "source_ref": {"type": "string"},
     "files": {
       "type": "object",
-      "propertyNames": {"pattern": "^(\\.codex/agents/|\\.agents/skills/|\\.ai-framework/)"},
+      "propertyNames": {"pattern": "^(\\.codex/agents/|\\.pi/agents/|\\.agents/skills/|\\.ai-framework/)"},
       "additionalProperties": {
         "type": "object",
         "required": ["sha256", "mode"],

@@ -25,11 +25,12 @@ For each finding use the following fields in `findings`.
   scenario: "Retry the operation after saving the first result."
   consequence: "The retry discards the saved result."
   expected: "Both results remain available after the retry."
+  verification: test
   checks: [test]
   evidence: []
 ```
 
-For each prior blocker removed or downgraded, add its ID to `resolutions` with the verification or rationale. Keep critical and major blockers open with their original ID until addressed.
+Use `verification: procedure` for direct procedural proof or `verification: evidence` for missing results from named required integration checks. Keep `resolutions` empty for the single review. The orchestrator records verified repairs and withdrawals separately.
 
 ## Standalone front matter
 

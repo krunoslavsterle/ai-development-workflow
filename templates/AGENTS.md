@@ -5,8 +5,8 @@
 ## Workflow
 
 - **Direct** for small, clear changes. Implement in the current session and run `.ai-framework/scripts/aidf run-validation --profile <profile>`.
-- **Standalone** for one task with execution gates. Use `$execute-standalone`.
-- **Increment** for coordinated tasks. The main session uses `$plan-increment` and, after approval, `$execute-increment`. Work in each assigned checkout and use the canonical package paths from the brief.
+- **Standalone** for one task with execution gates. Use the `execute-standalone` skill.
+- **Increment** for coordinated tasks. The main session uses the `plan-increment` skill and, after approval, `execute-increment`. Work in each assigned checkout and use the canonical package paths from the brief.
 - Read-only questions use ordinary repository inspection.
 
 ## Project
@@ -15,3 +15,12 @@
 - Start architecture lookup at `docs/architecture/SYSTEM_MAP.md`.
 - Coding standards are in `docs/development/CODING_STANDARDS.md`.
 - <Project-wide rules.>
+
+## Test authoring
+
+- Skip new end-to-end tests by default. A project can enable them with
+  `workflow.write_e2e_tests: true` in `.ai-framework/project.yaml`.
+- Write integration tests only when a real boundary is essential to prove the behavior.
+- Unit-test the owning parent method or public entry point. Test a helper directly only
+  for a distinct contract that the parent cannot cover.
+- Keep running existing checks assigned by the workflow.

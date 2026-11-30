@@ -330,19 +330,32 @@ def validate_state(state: Any) -> list[str]:
     errors.extend(_integration_errors(state))
     if state["status"] == "completed":
         terminal = ("completed", "integrated") if state["mode"] == "increment" else ("completed",)
-        if any(not isinstance(t, dict) or t.get("phase") not in terminal for t in state["tasks"].values()):
+        closeout = state.get("closeout")
+        override = closeout.get("override") if isinstance(closeout, dict) else None
+        manual = (state["mode"] == "increment" and isinstance(override, dict)
+                  and _text(override.get("reason")) and isinstance(override.get("unmet"), list)
+                  and all(_text(issue) for issue in override["unmet"]))
+        if override is not None and not manual:
+            errors.append("closeout.override: requires an Increment, a reason and a list of unmet gates")
+        if not manual and any(not isinstance(t, dict) or t.get("phase") not in terminal for t in state["tasks"].values()):
             errors.append("status: completed package with unfinished tasks")
-        if not state.get("closeout"):
+        if not closeout:
             errors.append("closeout: required for completed package")
     return errors
 
 
-def load_state(pkg: Path) -> dict:
+def load_state(pkg: Path, *, for_manual_closeout: bool = False) -> dict:
     path = state_path(pkg)
     if not path.is_file():
         raise AidfError("execution state not found; run `aidf prepare` first", path=str(path))
     state = load_json_file(path)
-    errors = validate_state(state)
+    if (for_manual_closeout and isinstance(state, dict) and state.get("mode") == "increment"
+            and state.get("status") == "completed" and not state.get("closeout")):
+        # A legacy administrative edit may have marked this completed before writing a closeout.
+        # Only the manual closeout command may repair that marker. Validate the rest normally.
+        errors = validate_state({**state, "status": "running"})
+    else:
+        errors = validate_state(state)
     if errors:
         raise AidfError("invalid execution state", errors=errors)
     return state
@@ -358,10 +371,10 @@ def save_state(pkg: Path, state: dict) -> None:
 
 
 @contextlib.contextmanager
-def mutate(pkg: Path) -> Iterator[dict]:
+def mutate(pkg: Path, *, for_manual_closeout: bool = False) -> Iterator[dict]:
     """Lock, load, yield for modification, validate and atomically save."""
     with file_lock(pkg / "execution" / ".state.lock"):
-        state = load_state(pkg)
+        state = load_state(pkg, for_manual_closeout=for_manual_closeout)
         yield state
         save_state(pkg, state)
 

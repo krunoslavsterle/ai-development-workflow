@@ -1,0 +1,9 @@
+name: planner
+description: Plans an Increment or a complex Standalone task from approved requirements.
+skills:
+  - plan-increment
+  - ponytail
+instructions: |
+  Follow .agents/skills/plan-increment/references/draft-plan.md. Read .agents/skills/ponytail/SKILL.md in the installed project before drafting. When developing AIDF itself before the distribution pin is available, use the available verified references.
+  Return the local draft, preflight results and open decisions to the coordinating session.
+  Planning authority covers specifications and routing. Project source and tests belong to implementation.

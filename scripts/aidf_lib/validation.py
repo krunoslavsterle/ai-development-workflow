@@ -217,6 +217,11 @@ def _kill(proc: subprocess.Popen) -> None:
 def run_validation(ctx: Ctx, execution_id: str | None, task_id: str | None, *, profile: str | None,
                    steps: list[str] | None, owner: str | None, integration: bool, keep_going: bool,
                    timeout: int | None, attempt: int | None = None, candidate: str | None = None) -> dict:
+    if execution_id is None and ctx.root.parent.name == "worktrees" and ctx.root.parent.parent.name == "execution":
+        package = ctx.root.parent.parent.parent
+        if package.parent.name == "increments" and (package / "execution/state.json").is_file():
+            raise AidfError("use bound validation from the coordinating checkout for this Increment worktree",
+                            execution_id=package.name, worktree=ctx.root.name)
     if execution_id:
         pkg, mode = locate(ctx, execution_id)
         if mode == "increment" and (attempt is not None or candidate is not None
@@ -487,14 +492,26 @@ def _validate_bound(ctx: Ctx, pkg: Path, task_id: str | None, *, profile: str | 
     resources = {step["name"]: _physical_resource(ctx, profile_name, step["name"]) for step in selected}
     label = task_id or "integration"
     with bound_validation_guard(pkg, target.checkout):
-        if target_for(ctx, load_state(pkg)) != target:
+        current = load_state(pkg)
+        if target_for(ctx, current) != target:
             raise AidfError("assigned checkout changed before validation could run")
+        reused = []
+        if integration and not steps and timeout is None:
+            manifest = load_prepared_plan(ctx, pkg, "increment", current)
+            missing = {item["name"] for item in packages.integration_validation_missing(ctx, current, manifest)}
+            _, _, available = packages.integration_evidence(ctx, current, manifest)
+            reusable = {entry["step"]: entry for entry in available
+                        if entry["step"] not in missing and entry["status"] == "passed"}
+            reused = [{**reusable[step["name"]], "reused": True}
+                      for step in selected if step["name"] in reusable]
+            selected = [step for step in selected if step["name"] not in reusable]
+            resources = {step["name"]: resources[step["name"]] for step in selected}
         records = _execute_bound(ctx, pkg, target, selected, resources, timeout, keep_going, label, target_for)
-        stale = _save_bound(ctx, pkg, target, target_for, profile_name, selected, resources, records)
+        stale = bool(records) and _save_bound(ctx, pkg, target, target_for, profile_name, selected, resources, records)
     failed = stale or any(entry["status"] != "passed" for entry in records) or len(records) != len(selected)
     return {"ok": not failed, "target": label, "profile": profile_name, **target.identity(),
             "snapshot_ref": target.snapshot, "status": "stale" if stale else "failed" if failed else "passed",
-            "steps": records}
+            "steps": [*reused, *records]}
 
 
 def _execute_bound(ctx: Ctx, pkg: Path, target: ValidationTarget, selected: list[dict],

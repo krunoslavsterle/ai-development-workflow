@@ -12,7 +12,8 @@ from .models import check_spawn_receipt, spawn_parameters
 from .manifest import PROJECT_PREFIX, owns_path, resolve_ref, validate_manifest
 from .packages import (
     Ctx, _git_common_dir, attempt_evidence_issues, check_slot_capacity, completion_issue, increment_head,
-    integrated_attempt_issues, integration_guard, integration_review_issue, integration_worktree,
+    integrated_attempt_issues, integration_guard, integration_review_issue, integration_validation_missing,
+    integration_worktree,
     load_prepared_plan, locate, pending_sync_ids,
     plan_issues, project_session_active, read_writer, require_state_revision, require_writer,
     slot_guard, validation_guard,
@@ -110,6 +111,7 @@ def task_brief(ctx: Ctx, pkg: Path, mode: str, state: dict, rt: dict, task_id: s
         "context_identities": rt["context_identities"],
         "skills": rt["skills"],
         "checks": rt["checks"],
+        "write_e2e_tests": ctx.cfg["workflow"]["write_e2e_tests"],
     }
     worker_skill = ((ctx.cfg["agents"]["extensions"] or {}).get(task["worker"]) or {}).get("skill")
     if worker_skill:
@@ -124,6 +126,8 @@ def next_tasks(ctx: Ctx, execution_id: str, show_all: bool) -> dict:
     state = load_state(pkg)
     out: dict = {"ok": True, "execution_id": execution_id, "status": state["status"]}
     if state["status"] == "completed":
+        if (state["closeout"] or {}).get("override"):
+            return {**out, "action": "preserve-closed-package", "override": state["closeout"]["override"]}
         return {**out, "action": "cleanup"}
     manifest = load_prepared_plan(ctx, pkg, mode, state)
     if mode == "increment":
@@ -243,19 +247,21 @@ def _next_increment_package(ctx: Ctx, pkg: Path, state: dict, manifest: dict) ->
         action = "reopen-package" if state["status"] == "awaiting_acceptance" else "reopen-task"
         return {"action": action, "unmet": unsuccessful}
     integration = state["integration"]
-    profile, steps = package_gate_steps(ctx.cfg, state, manifest)
-    current = {"evidence": [entry for entry in integration["evidence"]
-                            if entry.get("commit") == head and entry.get("plan_revision") == state["plan_revision"]]}
-    missing = missing_validation(current, profile, steps, integration["tree"])
-    if missing:
-        return {"action": "integration-validation", "profile": profile, "candidate": head, "steps": missing}
+    profile, _ = package_gate_steps(ctx.cfg, state, manifest)
+    missing = integration_validation_missing(ctx, state, manifest)
+    validation = {"action": "integration-validation", "profile": profile, "candidate": head, "steps": missing}
+    latest = integration["reviews"][-1] if integration["reviews"] else {}
     if integration_review_issue(state, head):
-        latest = integration["reviews"][-1] if integration["reviews"] else {}
+        if latest.get("final") and latest.get("verdict") == "BLOCKED":
+            from .findings import integration_proof_missing
+            return {"action": "verify-integrated-findings", "finding_ids": integration_proof_missing(state),
+                    **({"parallel": validation} if missing else {})}
         if latest.get("target") == head and latest.get("verdict") is None:
-            return {"action": "integration-review-verdict", "review_ref": latest["ref"]}
-        if latest.get("target") == head and latest.get("verdict") == "BLOCKED":
-            return {"action": "resolve-findings", "finding_ids": integration["outstanding_findings"]}
-        return {"action": "integration-review-start", "candidate": head}
+            return validation if missing else {"action": "integration-review-verdict", "review_ref": latest["ref"]}
+        return {"action": "integration-review-start", "candidate": head,
+                **({"parallel": validation} if missing else {})}
+    if missing:
+        return validation
     if state["acceptance"]["required"]:
         if state["status"] == "running":
             return {"action": "await-acceptance", "snapshot_ref": head}
@@ -492,6 +498,7 @@ def _handed_off_inputs(ctx: Ctx, pkg: Path, root: Path, state: dict, task_id: st
         "context_identities": rt["context_identities"],
         "skills": [{**skill, "path": str(resolve(PROJECT_PREFIX + skill["path"]))} for skill in rt["skills"]],
         "checks": rt["checks"], "scope": rt["scope"],
+        "write_e2e_tests": ctx.cfg["workflow"]["write_e2e_tests"],
     }
 
 
@@ -508,7 +515,11 @@ def _reserve_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: di
         waiting = _deps_status(observed, task_id, manifest["_resolved"])
         if waiting:
             raise AidfError(f"task {task_id} is waiting for integrated dependencies", waiting_for=waiting)
-        if task["phase"] == "fix-needed" and task["attempts"]["fix"] >= task["attempts"]["max_fix"]:
+        review_fix = task["phase"] == "fix-needed" and bool(task["outstanding_findings"])
+        if review_fix and any(set(a["finding_ids"]) & set(task["outstanding_findings"])
+                              for a in task["attempt_history"]) and not (opts.get("reason") or "").strip():
+            raise AidfError("a final review fix was already assigned; --reason must reference the user's decision to retry")
+        if not review_fix and task["phase"] == "fix-needed" and task["attempts"]["fix"] >= task["attempts"]["max_fix"]:
             raise AidfError("fix budget exhausted")
         if any(a.get("writer_unconfirmed") for a in task["attempt_history"]):
             raise AidfError("previous writer must be reconciled before reserving another attempt")
@@ -549,12 +560,14 @@ def _reserve_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: di
             require_state_revision(state, observed)
             task = state["tasks"][task_id]
             counter = "fix" if task["phase"] == "fix-needed" else "implementation"
+            if review_fix:
+                task["attempts"]["max_fix"] = max(task["attempts"]["max_fix"], task["attempts"]["fix"] + 1)
             task["attempts"][counter] += 1
             task["attempt_history"].append(attempt)
             task.update(current_attempt=number, worker_session=None, start_snapshot=base,
                         current_snapshot=None, result_ref=None, blocker=None, resume_phase=None)
             set_phase(state, task_id, task, "reserved", event, attempt_id=number, base_commit=base,
-                      findings=attempt["finding_ids"])
+                      findings=attempt["finding_ids"], reason=opts.get("reason"))
             task["next_action"] = next_action_for(task)
         reserved_now = True
     number = attempt["attempt_id"]
@@ -578,6 +591,7 @@ def _reserve_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: di
             review_context = {
                 "review_ref": str(safe_join(pkg, review["ref"])),
                 "reviewed_commit": review["target"],
+                "reviewer_session": review.get("reviewer_session"),
                 "findings": [f for f in review.get("findings", []) if f["id"] in attempt["finding_ids"]],
             }
     return {
@@ -654,6 +668,9 @@ def _submit_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: dic
     unmet = attempt_evidence_issues(ctx, task, rt, attempt, head, tree)
     if unmet:
         raise AidfError("attempt checks are not satisfied", unmet=unmet)
+    from .findings import attempt_proof_missing
+    if missing := attempt_proof_missing(observed, attempt, head):
+        raise AidfError("review findings lack passing worker verification", findings=missing)
     with mutate(pkg) as state:
         require_state_revision(state, observed)
         task = state["tasks"][task_id]
@@ -740,6 +757,8 @@ def _apply_intent(ctx: Ctx, pkg: Path, observed: dict) -> dict:
         set_phase(state, task_id, task, "integrated", "integrate", attempt_id=number, commit=candidate,
                   tree=tree, worker_commit=intent["worker_commit"])
         task["next_action"] = next_action_for(task)
+        from .findings import refresh_resolution_status
+        refresh_resolution_status(state)
     return {"task": task_id, "phase": "integrated", "attempt": number, "commit": candidate, "tree": tree,
             "worker_commit": intent["worker_commit"]}
 
@@ -907,6 +926,8 @@ def _increment_task_event(ctx: Ctx, pkg: Path, execution_id: str, task_ids: list
             result = _integrate_increment(ctx, pkg, observed, task_id, rt, opts)
         elif event == "reopen":
             check_package_running(observed, "reopen")
+            if any(r.get("final") and r["verdict"] != "ABORTED" for r in observed["integration"]["reviews"]):
+                raise AidfError("task scope is frozen after final review starts; use the assigned review findings")
             guard_phase(task_id, observed["tasks"][task_id], "reopen")
             attempt = _require_attempt(observed, task_id, opts.get("attempt"))
             if not opts.get("reason"):
@@ -1636,5 +1657,9 @@ def _resume_increment(ctx: Ctx, pkg: Path, observed: dict) -> dict:
     ]
     output["ok"] = not issues
     if not issues:
-        output["next"] = next_tasks(ctx, execution_id, show_all=True).get("next")
+        route = next_tasks(ctx, execution_id, show_all=False)
+        output["next"] = route.get("next") or {
+            key: value for key, value in route.items()
+            if key not in ("ok", "execution_id", "status", "plan_revision")
+        }
     return output

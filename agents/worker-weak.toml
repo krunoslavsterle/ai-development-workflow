@@ -1,8 +1,0 @@
-name = "worker-weak"
-description = "Implements predictable tasks with clear specifications and established patterns."
-developer_instructions = """
-Follow implement-task for the assigned task and its fixes.
-In the assigned worktree, read the full installed .agents/skills/ponytail/SKILL.md.
-Use only the project skills and context references assigned by the task brief.
-Keep changes within the approved specification and report missing contracts.
-"""

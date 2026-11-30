@@ -5,7 +5,7 @@ from pathlib import Path
 
 import yaml
 
-from cli_fixture import InstalledCliTestCase, checked, diagnostics, run
+from cli_fixture import InstalledCliTestCase, checked, commit_repository, diagnostics, run
 from test_cli_next import IncrementFixture
 
 
@@ -67,6 +67,116 @@ class LifecycleTests(IncrementFixture, InstalledCliTestCase):
         execution_id, _ = self.increment(approved=False)
         _, refused = self.aidf("prepare", execution_id, expected_code=1)
         self.assertTrue(any("approval_ref" in reason for reason in refused["errors"]))
+
+    def test_closeout_trims_generated_outputs_and_preserves_unclassified_files(self):
+        self.write_artifact("package.json", "{}\n")
+        gitignore = self.project / ".gitignore"
+        with gitignore.open("a", encoding="utf-8") as file:
+            file.write("\nnode_modules/\n.env.local\n")
+        self.base_commit = commit_repository(self.project, self.env, "Recognize npm-generated files")
+        execution_id, package = self.increment()
+        self.aidf("prepare", execution_id)
+        self.aidf("package", execution_id, "start")
+        for task, file in (("T01", "app.txt"), ("T02", "src/endpoint.py")):
+            worker = self.reserve(execution_id, task)
+            worktree = Path(worker["worktree"])
+            output = worktree / "node_modules"
+            output.mkdir()
+            (output / "dependency.js").write_text("disposable")
+            self.submit_and_merge(execution_id, package, worker, file)
+        direct = run(worktree, self.env, ".ai-framework/scripts/aidf", "--json", "run-validation")
+        self.assertEqual(direct.returncode, 1, diagnostics(direct))
+        self.assertIn("use bound validation", direct.stdout)
+        private_file = worktree / ".env.local"
+        private_file.write_text("preserve")
+        sidecar = Path(worker["result_ref"]).with_name("1-logs") / "probe.log"
+        sidecar.parent.mkdir()
+        sidecar.write_text("review evidence")
+        self.approve_candidate(package)
+        self.aidf("package", execution_id, "await-acceptance")
+        self.aidf("package", execution_id, "accept", "--ref", "fixture")
+        _, closed = self.aidf("closeout", execution_id, "--architecture", "unchanged")
+        self.assertEqual(closed["cleanup"]["status"], "partial")
+        self.assertEqual(closed["cleanup"]["removed_worktrees"], 2)
+        self.assertEqual(closed["cleanup"]["removed_generated_directories"], 2)
+        self.assertEqual(private_file.read_text(), "preserve")
+        self.assertFalse(output.exists())
+        archive = self.project / closed["evidence_ref"]
+        retained = archive.with_suffix("") / sidecar.relative_to(package)
+        self.assertEqual(retained.read_text(), "review evidence")
+        branches = checked(self.project, self.env, "git", "branch", "--list", "aidf/INC-007/*")
+        self.assertIn("aidf/INC-007/T01/1", branches)
+        _, preview = self.aidf("cleanup", execution_id, "--dry-run")
+        self.assertEqual(preview["protected_worktrees"], [
+            {"worktree": "T02-1", "paths": [".env.local"], "path_count": 1}
+        ])
+        self.assertTrue(private_file.exists())
+        private_file.unlink()
+        self.aidf("cleanup", execution_id)
+        self.assertFalse(package.exists())
+        _, archived = self.aidf("status", execution_id)
+        self.assertEqual((archived["status"], archived["evidence_ref"]), ("completed", closed["evidence_ref"]))
+
+    def test_manual_closeout_preserves_open_tasks_assignments_and_pending_sync(self):
+        execution_id, package = self.start_parallel()
+        worker = self.reserve(execution_id, "F")
+        self.assertIs(worker["write_e2e_tests"], False)
+        self.bind_worker(execution_id, worker, "fixture-writer")
+        uncommitted = Path(worker["worktree"]) / "work-in-progress.txt"
+        uncommitted.write_text("Preserve me\n", encoding="utf-8")
+        _, sync = self.aidf("sync", execution_id, "add", "--item", "Pending status update")
+        close = ("closeout", execution_id, "--architecture", "unchanged")
+        self.aidf(*close, expected_code=1)
+        self.aidf(*close, "--override", expected_code=1)
+        self.assertEqual(self.read_state(package)["status"], "running")
+
+        _, closed = self.aidf(*close, "--override", "--reason", "Fixture user requested closure")
+        self.assertEqual(closed["status"], "completed")
+        self.assertEqual(closed["active_assignments"], 1)
+        self.assertEqual(closed["close_sessions"], [])
+        self.assertIn("unfinished tasks", closed["override"]["unmet"][0])
+        self.assertTrue(any(sync["item"]["id"] in item for item in closed["override"]["unmet"]))
+        state = self.read_state(package)
+        self.assertEqual(state["tasks"]["F"]["phase"], "running")
+        self.assertIsNone(state["acceptance"]["ref"])
+        self.assertEqual(state["integration"]["reviews"], [])
+        self.assertIsNone(self.aidf("status")[1]["writer"])
+        self.assertEqual(self.aidf("next", execution_id)[1]["action"], "preserve-closed-package")
+        self.aidf("cleanup", execution_id, expected_code=1)
+        self.assertEqual(uncommitted.read_text(), "Preserve me\n")
+        self.assertEqual(self.aidf("status", execution_id)[1]["closeout_override"], closed["override"])
+        for key in ("evidence_ref", "metrics_ref"):
+            record = json.loads((self.project / closed[key]).read_text())
+            self.assertEqual(record["closeout_override"], closed["override"])
+
+    def test_manual_closeout_can_close_a_prepared_increment_and_e2e_policy_can_be_overridden(self):
+        config_path = self.project / ".ai-framework/project.yaml"
+        config = yaml.safe_load(config_path.read_text())
+        config["workflow"]["write_e2e_tests"] = True
+        self.write_yaml(config_path, config)
+        execution_id, package = self.increment()
+        self.aidf("prepare", execution_id)
+        _, closed = self.aidf("closeout", execution_id, "--architecture", "unchanged", "--override",
+                              "--reason", "Fixture user cancelled the planned release")
+        self.assertIsNone(closed["commit"])
+        self.assertEqual(closed["override"]["previous_status"], "prepared")
+        self.assertEqual(self.read_state(package)["tasks"]["T01"]["phase"], "pending")
+        parallel, _ = self.start_parallel()
+        self.assertIs(self.reserve(parallel, "F")["write_e2e_tests"], True)
+
+    def test_manual_closeout_repairs_completed_marker_without_closeout(self):
+        execution_id, package = self.start_parallel()
+        state_path = package / "execution/state.json"
+        state = self.read_state(package)
+        state.update(status="completed", closeout=None)
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        self.aidf("status", execution_id, expected_code=1)
+        args = ("closeout", execution_id, "--architecture", "unchanged")
+        self.aidf(*args, expected_code=1)
+        _, closed = self.aidf(*args, "--override", "--reason", "Fixture user confirmed administrative closure")
+        self.assertIn("existing completed status has no closeout record", closed["override"]["unmet"])
+        self.assertEqual(self.aidf("status", execution_id)[1]["tasks"]["F"]["phase"], "pending")
+        self.aidf(*args, "--override", "--reason", "Repeat the closure", expected_code=1)
 
     def test_increment_dependency_requires_integrated_predecessor(self):
         execution_id, package = self.start_parallel()

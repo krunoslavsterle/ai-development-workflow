@@ -12,10 +12,10 @@ reviewed update exists.
 
 ## External provider (`documentation.provider: external`)
 
-Example: salt.md accessed through an MCP server the project already configured in
-`.codex/config.toml`. The framework ships no MCP server and stores no workspace
-identifiers; the project's `documentation.external.protocol` document describes its
-identifiers and status mapping.
+An external provider such as salt.md can be accessed through an MCP server already
+configured in the project's harness. The project's `documentation.external.protocol`
+document describes its identifiers and status mapping. The project owns MCP and
+provider configuration.
 
 Generic protocol:
 

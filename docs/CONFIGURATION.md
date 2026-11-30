@@ -19,7 +19,7 @@ are rejected.
 | `documentation.provider` | `local` | `local` or `external` |
 | `documentation.requirements`, `.task_source` | - | local requirement/task locations |
 | `documentation.external.name` | required if external | provider name, e.g. `salt.md` |
-| `documentation.external.mcp_server` | - | MCP server name configured in `.codex/config.toml` |
+| `documentation.external.mcp_server` | - | MCP server name configured in the harness |
 | `documentation.external.protocol` | - | project document with id/status mapping rules |
 | `architecture.entrypoint`, `.system_map`, `.systems`, `.decisions` | - | durable architecture locations |
 | `instructions.project_workflow`, `.coding_standards` (+ any key) | - | project instruction documents |
@@ -35,14 +35,17 @@ are rejected.
 | `workflow.max_fix_attempts` | `2` | per-task fix budget (0-10) |
 | `workflow.reuse_worker_sessions` / `reuse_reviewer_sessions` | `true` | session reuse |
 | `workflow.default_review_policy` | `full` | default task review policy, including Standalone |
-| `workflow.rereview` | `delta` | `delta` or `full` re-reviews |
+| `workflow.rereview` | `delta` | `delta` or `full` Standalone re-reviews |
 | `workflow.reviewer_runs_validation` | `false` | reviewer-owned steps become task gates and appear in review briefs |
+| `workflow.write_e2e_tests` | `false` | allow authoring new end-to-end tests in this project |
 | `execution.max_parallel_agents` | `4` | positive integer, including `1` for serial execution. The available runtime slots can lower effective concurrency. |
 | `execution.directory` | `.agent-work/` | execution workspace (Git-ignored) |
 | `execution.snapshot_exclude` | `[]` | extra pathspecs for legacy snapshot collection. Increment checks use clean worktrees with Git-ignored output. |
 | `retention.evidence_dir` | `.agent-work/evidence/` | evidence summaries kept after cleanup (choose a committed path to keep them in Git) |
 | `retention.metrics_dir` | `.agent-work/metrics/` | compact metrics per package |
 | `retention.keep_logs` | `failed` | `none`, `failed` or `all` logs copied at closeout |
+| `retention.cleanup_after_closeout` | `true` | automatically clean a normally completed Increment |
+| `retention.generated_worktree_paths` | `[]` | extra exact relative directories to discard when Git ignores them in managed worktrees |
 | `models.default_worker` | `worker-strong` | worker when none is assigned |
 | `models.default_reasoning` | `medium` | worker reasoning default |
 | `models.default_reviewer_reasoning` | `medium` | reviewer reasoning default (`strict` -> `high`) |

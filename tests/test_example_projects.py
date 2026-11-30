@@ -102,19 +102,6 @@ class ExampleProjectTests(IncrementFixture, InstalledCliTestCase):
         self.assertEqual(approved["verdict"], "APPROVED")
         return validation, brief
 
-    def cleanup_example_reports(self, execution_id, package, directory):
-        state = self.read_state(package)
-        checkouts = [state["integration"]["worktree"]]
-        checkouts.extend(attempt["worktree"] for task in state["tasks"].values() for attempt in task["attempt_history"])
-        outputs = [Path(checkout) / directory for checkout in checkouts if (Path(checkout) / directory).is_dir()]
-        self.assertTrue(outputs)
-        _, refusal = self.aidf("cleanup", execution_id, expected_code=1)
-        self.assertIn("worktree contains local changes or files", refusal["error"])
-        for output in outputs:
-            self.assertTrue(output.is_dir())
-            shutil.rmtree(output)
-        self.aidf("cleanup", execution_id)
-
     def test_dotnet_local_project_resolves_worker_and_integration_profiles(self):
         execution_id = "INC-007"
         package, base = self.load_example("dotnet-service", execution_id)
@@ -134,8 +121,10 @@ class ExampleProjectTests(IncrementFixture, InstalledCliTestCase):
         final, _ = self.validate_and_approve(execution_id, candidate, "reviewer")
         self.assertEqual(final["steps"][0]["step"], "integration-tests")
         self.assertEqual(final["steps"][0]["tests_total"], 1)
-        self.aidf("closeout", execution_id, "--architecture", "unchanged")
-        self.cleanup_example_reports(execution_id, package, "TestResults")
+        _, closed = self.aidf("closeout", execution_id, "--architecture", "unchanged")
+        self.assertEqual(closed["cleanup"]["status"], "removed")
+        self.assertGreater(closed["cleanup"]["removed_generated_directories"], 0)
+        self.assertFalse(package.exists())
 
         source = SOURCE_ROOT / "examples/dotnet-service/agent-work-example/standalone"
         package = next(source.iterdir())
@@ -170,5 +159,7 @@ class ExampleProjectTests(IncrementFixture, InstalledCliTestCase):
         self.aidf("package", execution_id, "accept", "--ref", "fixture-art-and-gameplay",
                   "--manual-check", "Play the changed level in the editor and confirm visuals and input feel.",
                   "--manual-check", "Art direction check of generated assets.")
-        self.aidf("closeout", execution_id, "--architecture", "unchanged")
-        self.cleanup_example_reports(execution_id, package, "Logs")
+        _, closed = self.aidf("closeout", execution_id, "--architecture", "unchanged")
+        self.assertEqual(closed["cleanup"]["status"], "removed")
+        self.assertGreater(closed["cleanup"]["removed_generated_directories"], 0)
+        self.assertFalse(package.exists())

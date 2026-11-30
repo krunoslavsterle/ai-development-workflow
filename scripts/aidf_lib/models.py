@@ -13,11 +13,11 @@ if TYPE_CHECKING:
 
 
 def spawn_parameters(ctx: Ctx, agent: str, reasoning: str) -> dict:
-    """Resolve the native Codex spawn parameters for a logical agent/profile.
+    """Resolve the dispatch profile for a logical agent.
 
-    Generic agent files do not lock a model; the selection is passed explicitly
-    at spawn time (`model`, `reasoning_effort`). A missing mapping is reported,
-    never silently replaced.
+    The existing result keys identify the role and requested fresh context,
+    model and effort. Check Codex file locks for compatibility with existing
+    project-owned Codex agents.
     """
     profile = model_profile(ctx.cfg, agent)
     if profile["plan_reasoning"] and reasoning not in (profile["plan_reasoning"], profile["escalation_reasoning"]):

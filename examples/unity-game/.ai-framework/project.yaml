@@ -62,6 +62,9 @@ validation:
       manual:
         - Art direction check of generated assets.
 
+retention:
+  generated_worktree_paths: [Logs]
+
 workflow:
   require_manual_acceptance: true
   max_fix_attempts: 2

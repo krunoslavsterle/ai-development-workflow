@@ -108,10 +108,11 @@ class CompletionSnapshotTests(IncrementFixture, InstalledCliTestCase):
         drift.unlink()
         self.aidf("package", execution_id, "await-acceptance")
         self.aidf("package", execution_id, "accept", "--ref", "fixture")
-        _, closeout = self.aidf("closeout", execution_id, "--architecture", "unchanged")
-        self.aidf("sync", execution_id, "add", "--item", "too late", expected_code=1)
         dirty = Path(first_brief["cwd"]) / "local.txt"
         dirty.write_text("unfinished local work\n", encoding="utf-8")
+        _, closeout = self.aidf("closeout", execution_id, "--architecture", "unchanged")
+        self.assertEqual(closeout["cleanup"]["status"], "partial")
+        self.aidf("sync", execution_id, "add", "--item", "too late", expected_code=1)
         self.aidf("cleanup", execution_id, expected_code=1)
         self.assertTrue(dirty.is_file())
         dirty.unlink()

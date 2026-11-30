@@ -39,13 +39,21 @@ a separate sandboxed session or worktree.
 
 Read the tool descriptions on the target surface and pass the role from
 `spawn.agent_type` through its role selector. Use the surface's fresh-context
-argument where available. Keep [session management](SESSION_MANAGEMENT.md) at
-hand for runtime-specific syntax. The generic agent TOMLs leave model selection
+argument where available. See [session management](SESSION_MANAGEMENT.md) for
+the shared lifecycle. The stock agent TOMLs leave model selection
 to the project mapping and runtime. Record the actual model and reasoning when
 the surface exposes them. Confirm the actual absolute cwd and branch before registering
 an Increment attempt. A surface that cannot establish the assigned worktree identity
 leaves the reservation unregistered. Track open runtime threads separately from the
 configured project cap, including idle sessions.
+
+| Operation | Multi-agent v2 | Multi-agent v1 |
+|---|---|---|
+| Spawn | `spawn_agent` with `fork_turns: "none"` | `spawn_agent` with `fork_context: false` |
+| Follow up | `followup_task` / `send_message` | `send_input` |
+| Wait | `wait_agent` | `wait_agent` |
+| Close | Ends with the parent | `close_agent` |
+| Resume | Follow up with the open agent | `resume_agent` |
 
 ## Skills
 

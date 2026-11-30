@@ -41,14 +41,18 @@ class PreparedPlanTests(IncrementFixture, InstalledCliTestCase):
         workers = {entry["agent_type"]: (entry["model"], entry["reasoning_effort"])
                    for entry in preview["assignments"] if entry["agent_type"].startswith("worker-")}
         self.assertEqual(workers, {"worker-weak": ("gpt-6.2-sol", "low"),
-                                   "worker-strong": ("gpt-6.2-sol", "medium")})
-        for task in manifest["tasks"]:
-            task["reasoning"] = "high"
+                                   "worker-strong": ("gpt-6.2-sol", "high")})
+        manifest["tasks"][0]["reasoning"] = "medium"
+        manifest["tasks"][1]["reasoning"] = "high"
         self.write_yaml(path, manifest)
         _, result = self.aidf("prepare", execution_id, expected_code=1)
         self.assertEqual(len([e for e in result["errors"] if "remove the worker reasoning" in e]), 2)
 
     def test_standalone_worker_change_uses_target_profile_and_audits_escalation(self):
+        config_path = self.project / ".ai-framework/project.yaml"
+        config = yaml.safe_load(config_path.read_text())
+        config["models"]["profiles"]["worker-strong"].update(plan_reasoning="medium", escalation_reasoning="high")
+        self.write_yaml(config_path, config)
         execution_id, package = self.standalone()
         spec = package / "task.md"
         text = spec.read_text()

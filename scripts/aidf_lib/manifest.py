@@ -384,6 +384,8 @@ def validate_manifest(root: Path, cfg: dict, pkg: Path, mode: str, *, check_git:
                     errors.append("integration.review: must be a mapping")
                 else:
                     check_common("integration.review", review)
+                    if mode == "increment" and "early_gate" in review:
+                        errors.append("integration.review.early_gate: remove this field; review starts after all tasks integrate")
                     focus = review.get("focus", [])
                     if not isinstance(focus, list):
                         errors.append("integration.review.focus: must be a list")

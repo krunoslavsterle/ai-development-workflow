@@ -2,6 +2,26 @@
 
 All notable changes are documented here. The project follows semantic versioning.
 
+## [Unreleased]
+
+- Generate Codex and Pi agent files from four shared role definitions. Both outputs
+  use the existing installer, managed manifest and rollback.
+
+- Use one final Increment review. Resolve findings with recorded red/green or procedure
+  evidence, with one optional consultation per task. Missing configured evidence can
+  be supplied without reopening implementation.
+- Reuse compatible integration checks across equivalent commits or unchanged declared
+  inputs. Allow exact-commit checks for artifact identity.
+
+- Default to no new end-to-end tests. Prefer parent-level unit tests and add
+  integration tests only for essential real boundaries.
+- Allow user-directed manual Increment closeout with recorded unmet gates and retained
+  worktrees and evidence.
+
+- Clean up closed Increment worktrees and recognized generated output automatically.
+  Preserve local work and unclassified data, retain supplemental evidence, and provide
+  a cleanup preview. Keep routine resume and sync output concise.
+
 ## [2.0.0-rc.3]
 
 - Pin the effective reviewer validation policy in the prepared plan. Changing the

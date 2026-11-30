@@ -25,7 +25,9 @@ Do not re-investigate what is documented; verify it where the plan depends on it
 `task_template` for creating the task specs. Use that template for either
 provider and cite the approved requirement IDs and revisions that apply to the task.
 Record each shared contract once and link to it from the affected specs. Keep
-command definitions and validation owners in the selected project profiles.
+command definitions and validation owners in the selected project profiles. Map automated
+final acceptance claims to named integration steps; keep manual acceptance separate.
+Use the smallest task-level checks and put whole-product checks in the integration profile.
 
 ## Task breakdown
 
@@ -172,12 +174,18 @@ The package is derived working content, never a new requirements source.
 When a worker discovers a material fact missing from the brief, the worker
 adds a short note to their result with the source, affected contract and impact.
 The planner routes it to the affected owner through the orchestrator. If it
-changes an approved contract, update the affected specifications or shared
-context, increment `source.plan_revision`, get approval and run
-`aidf prepare <id> --refresh`. Effects: new tasks are added; untouched pending tasks are
+changes an approved contract, hold affected work. Record the decision and its
+source in the affected specifications or required context, update source references,
+increment `source.plan_revision`, record approval for the revised plan and run
+`aidf prepare <id> --refresh` before dispatching or resuming affected work.
+An approval in an external provider or a message to a worker must be reflected
+in the prepared package. Effects: new tasks are added; untouched pending tasks are
 removed when dropped from the plan. Tasks with progress remain in the package. A changed
 task contract or routing reopens affected tasks and their dependents. Attempt counters and
 retry budgets carry forward. Changed plan inputs require a new revision.
+An explicit task, workstream or manifest default for a fix budget takes
+precedence over the project's workflow default. Use the prepared plan and state
+to check the effective limit.
 
 ## Durable architecture knowledge
 

@@ -10,7 +10,7 @@ Requires Python 3.11+ and PyYAML. Wrapper scripts: `prepare-execution.sh`,
 
 | Command | Purpose |
 |---|---|
-| `doctor` | environment, Codex version, configuration, agents/skills, Git-ignore check |
+| `doctor` | environment, harness availability, configuration, generated agents, shared skills and Git-ignore check |
 | `config validate` | validate `project.yaml` |
 | `init increment [<id>] [--title] [--small]` | package skeleton (plan, context, manifest) with verified Git baseline |
 | `init standalone --title <t> [--slug]` | standalone package with generated id `S-<date>-<hex>` |
@@ -60,9 +60,64 @@ Submit and integrate require the latest passing result for each assigned require
 
 For a verified unapplied merge intent, `task <exec> T block --attempt N --cancel-intent --reason REASON --next-action ACTION` releases the integration branch for other tasks and retains the candidate and prior evidence. Use `unblock` to allow a replacement attempt. If the exact candidate already advanced, use `resume` to checkpoint it before resolving the failed gate.
 
-For final validation use `run-validation <exec> --integration --candidate SHA`. Start review with `integration <exec> start` and register its reviewer using `session <exec> --role integration-reviewer --id ID --review-id REVIEW`. Closeout requires final APPROVED, passing evidence and any required acceptance on the same integration candidate, plus completed sync records.
+Start one full review with `integration <exec> start` after all tasks integrate. Register
+the reviewer with `session <exec> --role integration-reviewer --id ID --review-id REVIEW`.
+Run `run-validation <exec> --integration --candidate SHA` to execute missing or affected
+required steps. Use `--step NAME` for a specific rerun. Keep the existing review open
+while collecting missing evidence.
+
+| Operation | Outcome |
+|---|---|
+| `finding <exec> F red --attempt N --command COMMAND --expect TEXT` | Records the expected regression failure on the committed worker baseline or test-only commit. |
+| `finding <exec> F green --attempt N` | Runs the same command against the worker fix. Use `--command` only for a reviewer-designated procedure finding. |
+| `finding <exec> F green` | Replays passing worker verification on the integrated candidate if its tree differs. |
+| `finding <exec> F consult --session ID --reference REF` | Records the original reviewer's one consultation per affected task. |
+| `finding <exec> F withdraw --session ID --reference REF` | Records the original reviewer's explicit withdrawal with the reply reference. |
+
+Closeout requires the completed review, verified resolutions for its blockers, passing
+applicable evidence and any required acceptance of the integrated candidate, plus sync.
 
 For an interrupted Increment review, confirm any bound reviewer has stopped. Run `integration <exec> reconcile --review-id REVIEW --reviewer-stopped --reason REASON` with `--session ID` when the round has a bound reviewer. Then start a new round for the current candidate.
+
+An explicit user decision can close an unfinished Increment with:
+
+```bash
+aidf closeout INC-007 --architecture unchanged --override --reason "User requested closure with release validation pending"
+```
+
+This records the reason, prior package status, unmet gates and available evidence. The
+package becomes completed by override, with original task phases, review verdicts,
+acceptance and pending sync preserved. Worktrees and running assignments remain in place.
+Cleanup, merge and push are separate operations. Normal closeout still requires its gates.
+
+The same command repairs a schema-2 Increment marked completed without a closeout
+record. If an installed helper lacks the option, run this repository's `scripts/aidf`
+with `--root /path/to/project` and the same closeout arguments. This can record
+closure before an installer update.
+
+### Increment cleanup and retention
+
+Normally `closeout` retains evidence and metrics, then cleans up the package. Cleanup
+removes registered worktrees through Git and keeps their branch refs. It can remove Git-ignored
+npm dependency and output directories and .NET outputs where corresponding tracked project
+files identify the toolchain. Configure additional ignored directories using exact paths under
+`retention.generated_worktree_paths`. Disable automatic cleanup with
+`retention.cleanup_after_closeout: false`.
+
+Cleanup protects unknown ignored data, untracked source, tracked edits and active
+assignments. In a partial cleanup it removes other safe worktrees and disposable outputs,
+then reports the remaining paths. It leaves packages closed. Preview an already closed
+package with `aidf cleanup <exec> --dry-run`. Manual closeout retains the workspace for a
+separate cleanup decision. Directories outside the managed package are outside cleanup scope.
+
+The retained evidence includes the result artifacts and their supplemental
+`execution/results/<task>/<attempt>-logs/` directories, review decisions, finding
+verification, configured retained logs and metrics. Keep bulk build output in the worktree.
+Use the archive only for a specific historical question.
+
+The Increment `resume` response includes one next action. Use `next --all` when dispatching
+multiple tasks and `sync <exec> list` to print the pending items. Sync writes return a
+pending count.
 
 ## Standalone task events
 

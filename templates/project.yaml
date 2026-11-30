@@ -55,6 +55,7 @@ workflow:
   default_review_policy: full
   rereview: delta
   reviewer_runs_validation: false
+  write_e2e_tests: false
 
 execution:
   directory: .agent-work/
@@ -65,16 +66,18 @@ retention:
   evidence_dir: .agent-work/evidence/
   metrics_dir: .agent-work/metrics/
   keep_logs: failed                  # none | failed | all
+  cleanup_after_closeout: true
+  generated_worktree_paths: []       # extra exact ignored directories relative to a task worktree
 
 models:
   default_worker: worker-strong
   default_reasoning: medium
-  default_reviewer_reasoning: medium
+  default_reviewer_reasoning: high
   fallback: escalate                 # escalate | block | parent
   profiles:
     worker-weak: {model: gpt-6.2-sol, plan_reasoning: low}
-    worker-strong: {model: gpt-6.2-sol, plan_reasoning: medium, escalation_reasoning: high}
-    # reviewer: {model: <review-model>, reasoning: [medium, high]}
+    worker-strong: {model: gpt-6.2-sol, plan_reasoning: high}
+    reviewer: {model: gpt-6.2-sol, reasoning: [high]}
 
 agents:
   extensions: {}

@@ -1,8 +1,8 @@
 # AI Development Framework
 
-A versioned, technology-agnostic framework for AI-assisted software development with the
-**Codex CLI**. It is not an application, a library or an AI harness: it is a small set of
-Codex agents, skills, templates and a deterministic helper (`aidf`) that organize planning,
+A versioned framework for AI-assisted software development across project technologies and
+agent harnesses. AIDF provides agents for **Codex CLI** and **Pi with pi-subagents**, shared
+skills, templates and a deterministic helper (`aidf`) that organize planning,
 orchestration, implementation, independent review, validation, execution state and closeout.
 
 **Primary goal: lower total token spend until an accepted result, without lowering
@@ -17,8 +17,8 @@ See `VERSION` for the framework version and `CHANGELOG.md` for changes.
 
 - Linux (primary), Bash, Git, `tar`
 - Python 3.11+ with PyYAML (`python3 -m pip install --user pyyaml` or `python3-yaml`)
-- Codex CLI **0.149.0+** in the projects that use the framework
-  (`docs/CODEX_COMPATIBILITY.md`)
+- To delegate, use Codex CLI **0.149.0+** or Pi with `pi-subagents`.
+  See [agent definitions and runtime compatibility](docs/AGENT_DEFINITIONS.md).
 - Any project technology: Unity, .NET, web, CLI, ... (`examples/`)
 
 ## Install into a project
@@ -36,6 +36,7 @@ Result (commit these files in your project):
 
 ```text
 .codex/agents/{planner,worker-weak,worker-strong,reviewer}.toml   # managed
+.pi/agents/{planner,worker-weak,worker-strong,reviewer}.md       # managed
 .agents/skills/{plan-increment,execute-increment,execute-standalone,implement-task,
                 review-task,close-increment,close-standalone,ponytail}/SKILL.md        # managed
 .ai-framework/{VERSION,managed-files.json,templates/,schemas/,scripts/,docs/}  # managed
@@ -43,8 +44,9 @@ Result (commit these files in your project):
 .agent-work/                                                                   # Git-ignored workspace
 ```
 
-Framework-managed files are tracked by hash in `.ai-framework/managed-files.json`; your
-files, custom agents and custom skills are never overwritten.
+Install and update generate both native formats from the same four [agent definitions](docs/AGENT_DEFINITIONS.md).
+Framework-managed files are tracked by hash in `.ai-framework/managed-files.json`.
+Your custom agents, skills and settings are project-owned.
 
 ## Update or roll back
 
@@ -72,16 +74,16 @@ python3 -m unittest discover -s tests -v
 The suite installs the working sources from a disposable Git revision. The
 Unity and .NET example tests exercise configuration, worktree attempts, validation reports,
 candidate review and closeout with controlled SDK command stand-ins. See the
-[Codex compatibility notes](docs/CODEX_COMPATIBILITY.md) for runtime evidence
-and the pilot procedure.
+[runtime compatibility notes](docs/AGENT_DEFINITIONS.md) for smoke tests and
+the pilot procedure.
 
 ## Quick start
 
 1. Edit `.ai-framework/project.yaml`: project name, documentation locations, validation
    commands, optional model mapping (`docs/CONFIGURATION.md`, `docs/MODEL_SELECTION.md`).
 2. Fill `AGENTS.md` with a few lines about your project.
-3. Trust the project in Codex (project agents load only in trusted projects) and start Codex
-   in the project root.
+3. Trust the project and start your harness in the project root. Invoke the desired
+   shared skill by name.
 
 ```text
 # Direct Mode - just ask; the session validates with:
@@ -89,12 +91,12 @@ and the pilot procedure.
 Fix the typo in the login error message.
 
 # Standalone Mode
-$execute-standalone Fix invoice total rounding (customer report #123).
+Use the execute-standalone skill to fix invoice total rounding (customer report #123).
 
 # Increment Mode (fresh session per increment recommended)
-$plan-increment INC-007 from docs/tasks/INC-007.md
+Use the plan-increment skill for INC-007 from docs/tasks/INC-007.md.
 # Review and approve the draft, then authorize execution.
-$execute-increment INC-007
+Use the execute-increment skill for INC-007.
 # The execution skill routes closeout when all gates are satisfied.
 ```
 
@@ -114,7 +116,7 @@ Useful helper commands (`docs/HELPER.md`):
 |---|---|---|
 | Direct | small, clear changes | current session + project validation; no package |
 | Standalone | significant self-contained work outside an increment | `task.md` package, worker, independent review, validation, closeout |
-| Increment | planned unit with several related tasks | approved dependency graph, isolated attempts, one integration review per candidate, validation and acceptance |
+| Increment | planned unit with several related tasks | approved dependency graph, isolated attempts, one full integration review per increment, validation and acceptance |
 
 The simplest sufficient mode is preferred; a Direct change that grows switches to
 Standalone. The Increment coordinator reserves ready tasks into separate worktrees up to the
@@ -128,7 +130,7 @@ Rules: `docs/WORKFLOW.md`.
   (spec + required context). Optional context only when needed.
 - Planner analysis is written once into context files; workers and reviewers reuse it.
 - Compatible idle sessions may resume in a newly assigned worktree when the runtime confirms
-  the new checkout. Integration review checks the combined candidate and uses a delta after fixes.
+  the new checkout. One review checks the combined candidate. Tests and procedures verify its fixes.
 - Handovers carry ids and paths; agents return short YAML; nobody retells reports.
 - Delegated roles use fresh contexts and receive the assigned brief, paths and skill references.
 - Validation output is a short summary with a log reference; counts are never invented.
@@ -150,7 +152,7 @@ spawns them with the same protocol and gates. See `docs/EXTENSIONS.md` and
 | `docs/WORKFLOW.md` | modes, roles, gates, sources of truth, context loading |
 | `docs/PLANNING.md` | plans, context, task breakdown, workstreams, manifest |
 | `docs/REVIEW.md` | snapshots, full/delta review, findings, retry and escalation |
-| `docs/SESSION_MANAGEMENT.md` | Codex subagent tools, reuse, checkpoints, resume |
+| `docs/SESSION_MANAGEMENT.md` | Native delegation, reuse, checkpoints and resume |
 | `docs/MODEL_SELECTION.md` | profiles, model mapping, fallback |
 | `docs/CONFIGURATION.md` | `project.yaml` reference |
 | `docs/VALIDATION.md` | validation protocol and evidence |
@@ -159,6 +161,7 @@ spawns them with the same protocol and gates. See `docs/EXTENSIONS.md` and
 | `docs/HELPER.md` | `aidf` commands and state machine |
 | `docs/METRICS.md` | usage measurement |
 | `docs/CODEX_COMPATIBILITY.md` | verified Codex behaviour, runtime checklist |
+| `docs/AGENT_DEFINITIONS.md` | canonical definitions, native mapping and Pi compatibility |
 | `docs/INSTALLATION.md` | install, update, rollback, release |
 
 Examples (illustrative): `examples/unity-game/`, `examples/dotnet-service/`.
@@ -169,6 +172,7 @@ Examples (illustrative): `examples/unity-game/`, `examples/dotnet-service/`.
 |---|---|
 | `aidf: PyYAML is required` | install PyYAML for the `python3` on PATH |
 | Codex does not list the agents | Codex >= 0.149.0; project must be trusted; files in `.codex/agents/` |
+| Pi does not list the agents | Check project trust, the `pi-subagents` extension and `.pi/agents/` |
 | `managed file was modified locally` on update | `git restore <path>`; move customizations into extensions |
 | `working tree is owned by running package X` | `aidf package X pause` (or finish it), or use a separate Git worktree |
 | `uncommitted changes of other unfinished packages` | commit/resolve those changes or use a separate worktree; nothing is stashed automatically |
@@ -181,7 +185,7 @@ Examples (illustrative): `examples/unity-game/`, `examples/dotnet-service/`.
 ## Repository layout
 
 ```text
-agents/      Codex agent definitions         skills/     Codex skills (SKILL.md)
+agents/      Canonical agent definitions     skills/     Shared skills (SKILL.md)
 templates/   artifact templates              schemas/    JSON schemas (editor/CI)
 scripts/     aidf helper + wrappers          docs/       reference documentation
 installer/   install/update logic            examples/   illustrative integrations

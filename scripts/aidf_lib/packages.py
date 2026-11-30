@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 import json
+import os
 import secrets
 import shutil
 import socket
@@ -21,7 +22,8 @@ from .models import spawn_parameters
 from .manifest import resolve_ref, validate_manifest
 from .state import (
     UNFINISHED, apply_package_transition, evidence_gate, invalidate_package_completion, load_state, mutate, new_state,
-    new_task_state, next_action_for, package_gate_steps, record, save_state, state_path, task_gate_steps, validate_state,
+    missing_validation, new_task_state, next_action_for, package_gate_steps, record, save_state, state_path,
+    task_gate_steps, validate_state, validation_step_sha,
 )
 
 LOCK_NAME = ".writer.lock"
@@ -117,6 +119,8 @@ def list_packages(ctx: Ctx) -> list[dict]:
                 try:
                     data = json.loads(path.read_text(encoding="utf-8"))
                     entry["status"] = data.get("status")
+                    if (data.get("closeout") or {}).get("override"):
+                        entry["closed_by_override"] = True
                     entry["touched_files"] = sorted({f for t in data.get("tasks", {}).values()
                                                      for f in t.get("touched_files", [])})
                 except (OSError, json.JSONDecodeError):
@@ -408,6 +412,8 @@ def _prepare(ctx: Ctx, execution_id: str, refresh: bool) -> dict:
                 and source.get("approval_ref") == state["approval"]["ref"]:
             raise AidfError("record the approval reference for the new plan revision")
         if mode == "increment" and (inputs_changed or new_rev != state["plan_revision"]):
+            if any(r.get("final") and r["verdict"] != "ABORTED" for r in state["integration"]["reviews"]):
+                raise AidfError("increment scope is frozen after final review starts; use a separate increment for material changes")
             intent = state["integration"]["intent"]
             if intent and intent["status"] == "pending":
                 raise AidfError("reconcile the pending integration before refreshing the plan")
@@ -617,9 +623,12 @@ def _project_packages(ctx: Ctx):
                     continue
                 raise AidfError(f"cannot verify project slots in {root}: {exc.message}") from exc
         for entry in list_packages(peer):
-            if entry["mode"] != "increment" or entry["status"] in ("draft", "completed"):
+            if (entry["mode"] != "increment" or entry["status"] == "draft"
+                    or (entry["status"] == "completed" and not entry.get("closed_by_override"))):
                 continue
-            yield peer, load_state(peer.root / entry["path"])
+            state = load_state(peer.root / entry["path"])
+            if state["status"] != "completed" or _count_slots(state):
+                yield peer, state
 
 
 def _count_slots(state: dict) -> int:
@@ -725,6 +734,9 @@ def _increment_package_event(ctx: Ctx, pkg: Path, execution_id: str, event: str,
             unmet = package_gates(ctx, observed, pkg, "increment", head)
             if unmet:
                 raise AidfError("package gates not satisfied", unmet=unmet)
+            if event == "accept":
+                manifest = load_prepared_plan(ctx, pkg, "increment", observed)
+                _, _, selected_evidence = integration_evidence(ctx, observed, manifest)
         if event == "accept" and not ref:
             raise AidfError("accept requires --ref (who/where acceptance was given)")
         if event in ("resume", "reopen"):
@@ -753,10 +765,11 @@ def _increment_package_event(ctx: Ctx, pkg: Path, execution_id: str, event: str,
                 else:
                     integration = state["integration"]
                     review = integration["reviews"][-1]
-                    evidence = [e["log_ref"] for e in integration["evidence"]
-                                if e.get("snapshot") == integration["tree"] and e.get("commit") == head
-                                and e.get("plan_revision") == state["plan_revision"]
-                                and e.get("status") == "passed" and e.get("log_ref")]
+                    evidence = [e["log_ref"] for e in selected_evidence
+                                if e.get("status") == "passed" and e.get("log_ref")]
+                    for proof in integration.get("finding_proofs", {}).values():
+                        if not proof.get("withdrawal"):
+                            evidence.extend(entry["log_ref"] for entry in proof.values() if entry.get("log_ref"))
                     state["acceptance"].update(ref=ref, manual_checks=manual_checks or [],
                                                at=now_iso(precise=True), snapshot=head, review_id=review["id"],
                                                commit=head, tree=integration["tree"],
@@ -871,10 +884,15 @@ def integration_review_issue(state: dict, snapshot: str) -> str | None:
     integration = state["integration"]
     if state["mode"] == "increment":
         last = integration["reviews"][-1] if integration["reviews"] else {}
-        if (last.get("superseded") or last.get("verdict") != "APPROVED"
-                or last.get("final") is not True or not last.get("reviewer_session")
-                or integration["outstanding_findings"]):
-            return "integration review has not approved the candidate"
+        if (last.get("superseded") or last.get("verdict") not in ("APPROVED", "BLOCKED")
+                or last.get("final") is not True or not last.get("reviewer_session")):
+            return "final integration review has not been recorded"
+        if last["verdict"] == "BLOCKED" and last.get("plan_revision") == state["plan_revision"]:
+            from .findings import integration_proof_missing
+            if not last.get("blocking"):
+                return "the blocked review has no recorded findings"
+            missing = integration_proof_missing(state)
+            return f"blocking findings lack verified resolution: {', '.join(missing)}" if missing else None
         if (last.get("target") != snapshot or last.get("tree") != integration["tree"]
                 or last.get("plan_revision") != state["plan_revision"]):
             return "approved review differs from the current integration candidate"
@@ -915,6 +933,48 @@ def integrated_attempt_issues(ctx: Ctx, state: dict, manifest: dict) -> dict[str
     return issues
 
 
+def integration_evidence(ctx: Ctx, state: dict, manifest: dict) -> tuple[str | None, list[dict], list[dict]]:
+    profile, steps = package_gate_steps(ctx.cfg, state, manifest)
+    integration = state["integration"]
+    head, tree = integration["commit"], integration["tree"]
+    selected = []
+    for step in steps:
+        fingerprint = validation_step_sha(step)
+        for entry in reversed(integration["evidence"]):
+            if (entry.get("profile"), entry.get("step"), entry.get("step_sha256"), entry.get("plan_revision")) != (
+                profile, step["name"], fingerprint, state["plan_revision"]
+            ):
+                continue
+            previous = entry.get("commit")
+            if previous == head and entry.get("snapshot") == tree:
+                pass
+            elif step.get("exact_commit"):
+                continue
+            elif entry.get("snapshot") == tree and gitops.commit_exists(ctx.root, previous):
+                pass
+            elif (paths := step.get("inputs")) and gitops.commit_exists(ctx.root, previous):
+                if gitops.git(ctx.root, "diff", "--no-renames", "--name-only", "-z", previous, head, "--", *paths):
+                    continue
+            else:
+                continue
+            selected.append(entry)
+            break
+    return profile, steps, selected
+
+
+def integration_validation_missing(ctx: Ctx, state: dict, manifest: dict) -> list[dict]:
+    profile, steps, evidence = integration_evidence(ctx, state, manifest)
+    # Keep stored provenance intact. Evaluate just the selected compatible result per step.
+    tree = state["integration"]["tree"]
+    eligible = [{**entry, "snapshot": tree, "commit": state["integration"]["commit"]} for entry in evidence]
+    return missing_validation({"evidence": eligible}, profile, steps, tree, commit=state["integration"]["commit"])
+
+
+def integration_evidence_issues(ctx: Ctx, state: dict, manifest: dict) -> list[str]:
+    return [f"validation step '{step['name']}' has no passing evidence for the integration candidate "
+            f"(latest: {step['latest']})" for step in integration_validation_missing(ctx, state, manifest)]
+
+
 def package_gates(ctx: Ctx, state: dict, pkg: Path, mode: str, snapshot: str) -> list[str]:
     unmet = []
     terminal = "integrated" if mode == "increment" else "completed"
@@ -933,13 +993,10 @@ def package_gates(ctx: Ctx, state: dict, pkg: Path, mode: str, snapshot: str) ->
             unmet.extend(f"task {task_id}: {issue}" for issue in issues)
     integration = state["integration"]
     profile, steps = package_gate_steps(ctx.cfg, state, manifest)
-    if steps:
-        if mode == "increment":
-            current = [entry for entry in integration["evidence"] if entry.get("commit") == snapshot
-                       and entry.get("plan_revision") == state["plan_revision"]]
-            unmet.extend(evidence_gate({"evidence": current}, profile, steps, integration["tree"]))
-        else:
-            unmet.extend(evidence_gate(integration, profile, steps, snapshot))
+    if mode == "increment":
+        unmet.extend(integration_evidence_issues(ctx, state, manifest))
+    elif steps:
+        unmet.extend(evidence_gate(integration, profile, steps, snapshot))
     return unmet
 
 
@@ -973,34 +1030,60 @@ def sync_event(ctx: Ctx, execution_id: str, action: str, *, item: str | None, ta
         else:
             result = None
         pending = [s for s in state["pending_sync"] if s["status"] == "pending"]
-    return {"ok": True, "execution_id": execution_id, "item": result,
-            "pending": [{"id": s["id"], "task": s["task"], "item": s["item"]} for s in pending]}
+    response = {"ok": True, "execution_id": execution_id, "item": result, "pending_count": len(pending)}
+    if action == "list":
+        response["pending"] = [{"id": s["id"], "task": s["task"], "item": s["item"]} for s in pending]
+    return response
 
 
 # --------------------------------------------------------------------------- closeout / cleanup
 
-def closeout(ctx: Ctx, execution_id: str, architecture: str, note: str | None) -> dict:
+def closeout(ctx: Ctx, execution_id: str, architecture: str, note: str | None, *,
+             override_reason: str | None = None) -> dict:
     pkg, mode = locate(ctx, execution_id)
     if mode == "increment":
         with slot_guard(ctx), writer_guard(ctx), integration_guard(ctx, execution_id):
-            return _close_increment(ctx, pkg, architecture, note)
+            return _close_increment(ctx, pkg, architecture, note, override_reason=override_reason)
+    if override_reason is not None:
+        raise AidfError("manual closeout is available only for increments")
     with writer_guard(ctx), validation_guard(ctx, execution_id):
         return _closeout(ctx, execution_id, architecture, note)
 
 
-def _close_increment(ctx: Ctx, pkg: Path, architecture: str, note: str | None) -> dict:
+def _close_increment(ctx: Ctx, pkg: Path, architecture: str, note: str | None, *,
+                     override_reason: str | None = None) -> dict:
     from . import metrics as metrics_mod
 
     if architecture not in ("updated", "unchanged"):
         raise AidfError("--architecture must be 'updated' or 'unchanged'")
-    observed = load_state(pkg)
+    manual = override_reason is not None
+    observed = load_state(pkg, for_manual_closeout=manual)
     execution_id = observed["execution_id"]
     integration = observed["integration"]
-    if observed["status"] not in ("running", "awaiting_acceptance"):
+    if manual and not override_reason.strip():
+        raise AidfError("manual closeout requires a nonempty reason")
+    if observed["status"] == "completed" and (not manual or observed["closeout"]):
+        raise AidfError("increment already closed out")
+    if not manual and observed["status"] not in ("running", "awaiting_acceptance"):
         raise AidfError("closeout requires a running or awaiting-acceptance increment")
-    require_writer(ctx, execution_id)
-    head = increment_head(ctx, pkg, observed)
-    unmet = package_gates(ctx, observed, pkg, "increment", head)
+    if not manual:
+        require_writer(ctx, execution_id)
+    head = integration["commit"]
+    unmet = []
+    try:
+        head = increment_head(ctx, pkg, observed)
+    except AidfError as exc:
+        if not manual:
+            raise
+        unmet.append(exc.message)
+    checkpoint_verified = not unmet
+    if observed["status"] == "completed":
+        unmet.append("existing completed status has no closeout record")
+    if head is None:
+        unmet.append("no integration candidate has been checkpointed")
+    unmet.extend(package_gates(ctx, observed, pkg, "increment", head))
+    if manual and (integration["intent"] or {}).get("status") == "pending":
+        unmet.append("integration intent is pending")
     acceptance = observed["acceptance"]
     if acceptance["required"]:
         if observed["status"] != "awaiting_acceptance" or not acceptance["ref"]:
@@ -1012,41 +1095,65 @@ def _close_increment(ctx: Ctx, pkg: Path, architecture: str, note: str | None) -
     pending = pending_sync_ids(observed)
     if pending:
         unmet.append(f"documentation synchronization pending: {', '.join(pending)}")
-    if _count_slots(observed):
+    active = _count_slots(observed)
+    if active:
         unmet.append("worker and reviewer assignments must be reconciled before closeout")
-    if unmet:
+    if unmet and not manual:
         raise AidfError("closeout gates not satisfied", unmet=unmet)
+    decision = ({"reason": override_reason.strip(), "previous_status": observed["status"],
+                 "unmet": unmet, "checkpoint_verified": checkpoint_verified}
+                if manual else None)
+    retention_state = {**observed, "closeout": {"override": decision}} if manual else observed
     evidence_dir = safe_join(ctx.root, ctx.cfg["retention"]["evidence_dir"].rstrip("/"))
     metrics_dir = safe_join(ctx.root, ctx.cfg["retention"]["metrics_dir"].rstrip("/"))
-    metrics = metrics_mod.collect(ctx, pkg, observed, closing=True)
+    metrics = metrics_mod.collect(ctx, pkg, retention_state, closing=True)
     metrics["status"] = "completed"
-    evidence_ref = retain_evidence(ctx, pkg, observed, evidence_dir, status="completed")
+    if manual:
+        metrics["closeout_override"] = decision
+    evidence_ref = retain_evidence(ctx, pkg, retention_state, evidence_dir, status="completed")
     metrics_path = metrics_dir / f"{execution_id}.json"
     atomic_write_json(metrics_path, metrics)
-    require_writer(ctx, execution_id)
-    increment_head(ctx, pkg, observed)
+    if not manual:
+        require_writer(ctx, execution_id)
+        increment_head(ctx, pkg, observed)
     sessions = set()
-    with mutate(pkg) as state:
+    with mutate(pkg, for_manual_closeout=manual) as state:
         require_state_revision(state, observed)
-        for task in state["tasks"].values():
-            sessions.update(a["session_id"] for a in task["attempt_history"] if a["session_id"])
-        for entry in state["sessions"]["workstreams"].values():
-            entry["status"] = "closed"
-        for entry in state["sessions"]["other"]:
-            if entry["role"] == "integration-reviewer":
-                sessions.add(entry["session_id"])
+        if not manual:
+            for task in state["tasks"].values():
+                sessions.update(a["session_id"] for a in task["attempt_history"] if a["session_id"])
+            for entry in state["sessions"]["workstreams"].values():
                 entry["status"] = "closed"
+            for entry in state["sessions"]["other"]:
+                if entry["role"] == "integration-reviewer":
+                    sessions.add(entry["session_id"])
+                    entry["status"] = "closed"
         previous = state["status"]
         state["status"] = "completed"
         state["closeout"] = {"at": now_iso(precise=True), "architecture": architecture, "note": note,
                              "metrics_collected_at": metrics["collected_at"],
                              "evidence_ref": evidence_ref, "metrics_ref": ctx.rel(metrics_path)}
-        state["next_action"] = "aidf cleanup <id>"
-        record(state, "closeout", None, previous, "completed", commit=head, tree=integration["tree"])
+        if manual:
+            state["closeout"]["override"] = decision
+        state["next_action"] = "preserve worktrees and evidence" if manual else "aidf cleanup <id>"
+        record(state, "closeout-override" if manual else "closeout", None, previous, "completed",
+               commit=head, tree=integration["tree"], **({"reason": decision["reason"]} if manual else {}))
     release_writer(ctx, execution_id)
+    cleanup_result = None
+    if not manual and ctx.cfg["retention"]["cleanup_after_closeout"]:
+        try:
+            cleanup_result = _cleanup(ctx, execution_id, abandon=False, confirm=None)
+        except (AidfError, OSError) as exc:
+            cleanup_result = {"status": "preserved", "reason": str(exc),
+                              **(exc.details if isinstance(exc, AidfError) else {})}
     return {"ok": True, "execution_id": execution_id, "status": "completed", "commit": head,
             "evidence_ref": evidence_ref, "metrics_ref": ctx.rel(metrics_path),
-            "close_sessions": sorted(sessions), "next_action": f"aidf cleanup {execution_id}"}
+            "close_sessions": sorted(sessions),
+            **({"override": decision, "active_assignments": active,
+                "next_action": "preserve worktrees and evidence"} if manual
+               else {"cleanup": cleanup_result,
+                     "next_action": ("none" if cleanup_result and cleanup_result["status"] == "removed"
+                                     else f"aidf cleanup {execution_id}")})}
 
 
 def _closeout(ctx: Ctx, execution_id: str, architecture: str, note: str | None) -> dict:
@@ -1118,6 +1225,8 @@ def retain_evidence(ctx: Ctx, pkg: Path, state: dict, evidence_dir: Path, status
     copied = []
     log_dir = evidence_dir / execution_id / "logs"
     all_evidence = [e for t in state["tasks"].values() for e in t["evidence"]] + state["integration"]["evidence"]
+    proofs = [entry for proof in state["integration"].get("finding_proofs", {}).values()
+              for entry in proof.values() if entry.get("log_ref")]
     for entry in all_evidence:
         log_ref = entry.get("log_ref")
         if not log_ref or keep == "none" or (keep == "failed" and entry.get("status") == "passed"):
@@ -1130,11 +1239,27 @@ def retain_evidence(ctx: Ctx, pkg: Path, state: dict, evidence_dir: Path, status
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dest)
         copied.append(ctx.rel(dest))
+    override = (state.get("closeout") or {}).get("override")
+    for entry in proofs:
+        ref = entry["log_ref"]
+        src = safe_join(pkg, ref)
+        if override and not src.is_file():
+            continue
+        dest = safe_join(log_dir, ref.removeprefix("execution/logs/"))
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dest)
+        copied.append(ctx.rel(dest))
     artifacts = []
     if state["mode"] == "increment":
-        results = (a["result_ref"] for t in state["tasks"].values() for a in t["attempt_history"])
+        results = [a["result_ref"] for t in state["tasks"].values() for a in t["attempt_history"] if a["result_ref"]]
         reviews = (r["ref"] for r in state["integration"]["reviews"] if r.get("ref"))
-        for ref in dict.fromkeys([*results, *reviews]):
+        attachments = []
+        for result in results:
+            sidecars = safe_join(pkg, str(Path(result).with_suffix("")) + "-logs")
+            for directory, _, filenames in os.walk(sidecars, followlinks=False):
+                attachments.extend(str(path.relative_to(pkg)) for name in sorted(filenames)
+                                   if (path := Path(directory) / name).is_file() and not path.is_symlink())
+        for ref in dict.fromkeys([*results, *reviews, *attachments]):
             if ref and (src := safe_join(pkg, ref)).is_file():
                 dest = safe_join(evidence_dir / execution_id, ref)
                 dest.parent.mkdir(parents=True, exist_ok=True)
@@ -1169,6 +1294,8 @@ def retain_evidence(ctx: Ctx, pkg: Path, state: dict, evidence_dir: Path, status
         "retained_artifacts": artifacts,
     }
     if state["mode"] == "increment":
+        if override:
+            summary["closeout_override"] = override
         cancelled = [event for event in state["history"] if event["event"] == "integration-intent-cancelled"]
         if cancelled:
             summary["cancelled_merge_intents"] = cancelled
@@ -1181,7 +1308,9 @@ def retain_evidence(ctx: Ctx, pkg: Path, state: dict, evidence_dir: Path, status
     return ctx.rel(path)
 
 
-def cleanup(ctx: Ctx, execution_id: str, *, abandon: bool, confirm: str | None) -> dict:
+def cleanup(ctx: Ctx, execution_id: str, *, abandon: bool, confirm: str | None, dry_run: bool = False) -> dict:
+    if abandon and dry_run:
+        raise AidfError("use --dry-run for completed packages")
     try:
         _, mode = locate(ctx, execution_id)
     except AidfError:
@@ -1189,10 +1318,44 @@ def cleanup(ctx: Ctx, execution_id: str, *, abandon: bool, confirm: str | None) 
     with (slot_guard(ctx) if mode == "increment" else nullcontext()), writer_guard(ctx), (
         integration_guard(ctx, execution_id) if mode == "increment" else nullcontext()
     ):
-        return _cleanup(ctx, execution_id, abandon=abandon, confirm=confirm)
+        return _cleanup(ctx, execution_id, abandon=abandon, confirm=confirm, dry_run=dry_run)
 
 
-def _cleanup_worktrees(ctx: Ctx, pkg: Path, state: dict) -> list[Path]:
+def _generated_directories(ctx: Ctx, worktree: Path, ignored: list[str]) -> tuple[list[Path], list[str]]:
+    if not ignored:
+        return [], []
+    tracked = [Path(name) for name in gitops.git(worktree, "ls-files", "-z").split("\0") if name]
+    npm_roots = {file.parent for file in tracked if file.name == "package.json"}
+    dotnet_roots = {file.parent for file in tracked if file.suffix in (".csproj", ".fsproj", ".vbproj", ".sln", ".slnx")}
+    configured = set(ctx.cfg["retention"]["generated_worktree_paths"])
+    disposable, protected = [], []
+    for path in ignored:
+        if not path.endswith("/"):
+            protected.append(path)
+            continue
+        rel = Path(path.rstrip("/"))
+        known = (str(rel) in configured
+                 or rel.name in ("node_modules", "dist", "TestResults") and npm_roots.intersection(rel.parents)
+                 or rel.name in ("bin", "obj", "TestResults") and rel.parent in dotnet_roots)
+        candidate = worktree / rel
+        if known and not candidate.is_symlink() and candidate.is_dir():
+            disposable.append(safe_join(worktree, str(rel)))
+        else:
+            protected.append(path)
+    return disposable, protected
+
+
+def _discard_generated(directory: Path) -> None:
+    # Preserve a nested repository or mount even if it is inside a disposable directory.
+    if directory.is_symlink() or not directory.is_dir():
+        raise AidfError("generated directory changed since cleanup inspection", path=str(directory))
+    for root, dirs, files in os.walk(directory, followlinks=False):
+        if ".git" in dirs or ".git" in files or Path(root).is_mount():
+            raise AidfError("generated directory contains a Git checkout or mount", path=str(directory))
+    shutil.rmtree(directory)
+
+
+def _cleanup_worktrees(ctx: Ctx, pkg: Path, state: dict) -> list[dict]:
     if _count_slots(state):
         raise AidfError("refusing cleanup: reconcile active and unconfirmed sessions first")
     integration = state["integration"]
@@ -1209,23 +1372,42 @@ def _cleanup_worktrees(ctx: Ctx, pkg: Path, state: dict) -> list[Path]:
     unknown = sorted(str(path) for path in worktrees.iterdir() if path not in expected) if worktrees.exists() else []
     if unknown:
         raise AidfError("refusing cleanup: unrelated paths exist in the worktree container", paths=unknown)
-    registered = gitops.git(ctx.root, "worktree", "list", "--porcelain", "-z").split("\0")
-    unowned = [str(path) for item in registered if item.startswith("worktree ")
-               if (path := Path(item.removeprefix("worktree "))).is_relative_to(pkg) and path not in expected]
-    if unowned:
+    registered = gitops.git(ctx.root, "worktree", "list", "--porcelain", "-z")
+    registrations = {}
+    for entry in registered.split("\0\0"):
+        fields = dict(part.split(" ", 1) if " " in part else (part, "") for part in entry.split("\0") if part)
+        if "worktree" in fields and (path := Path(fields["worktree"])).is_relative_to(pkg):
+            registrations[path] = fields
+    if unowned := sorted(str(path) for path in registrations.keys() - expected.keys()):
         raise AidfError("refusing cleanup: unrecognized registered worktree beneath this package", paths=unowned)
-    existing = [path for path in expected if path.exists() or path.is_symlink()]
-    for path in existing:
-        if (path.is_symlink() or not path.is_dir() or gitops.repo_toplevel(path) != path
-                or _git_common_dir(path) != _git_common_dir(ctx.root)
-                or gitops.git(path, "branch", "--show-current").strip() != expected[path]):
+    plan = []
+    for path, branch in expected.items():
+        registration = registrations.get(path, {})
+        if not registration and not path.exists() and not path.is_symlink():
+            continue
+        if (registration.get("branch") != f"refs/heads/{branch}" or path.is_symlink()
+                or not path.is_dir() or gitops.repo_toplevel(path) != path
+                or _git_common_dir(path) != _git_common_dir(ctx.root)):
             raise AidfError("refusing cleanup: worktree identity differs", worktree=str(path))
-        if gitops.git(path, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching"):
-            raise AidfError("refusing cleanup: worktree contains local changes or files", worktree=str(path))
-    return existing
+        entries = gitops.git(path, "status", "--porcelain=v1", "--no-renames", "-z",
+                             "--untracked-files=all", "--ignored=matching").split("\0")
+        changes = [entry[3:] for entry in entries if entry and not entry.startswith("!! ")]
+        if "locked" in registration:
+            changes.append("Git worktree is locked")
+        if not changes:
+            try:
+                gitops._require_clean(path)
+            except AidfError as exc:
+                changes.append(exc.message)
+        if changes:
+            plan.append({"path": path, "generated": [], "protected": changes})
+        else:
+            generated, protected = _generated_directories(ctx, path, [e[3:] for e in entries if e.startswith("!! ")])
+            plan.append({"path": path, "generated": generated, "protected": protected})
+    return plan
 
 
-def _cleanup(ctx: Ctx, execution_id: str, *, abandon: bool, confirm: str | None) -> dict:
+def _cleanup(ctx: Ctx, execution_id: str, *, abandon: bool, confirm: str | None, dry_run: bool = False) -> dict:
     ensure_id(execution_id)
     try:
         pkg, mode = locate(ctx, execution_id)
@@ -1275,12 +1457,43 @@ def _cleanup(ctx: Ctx, execution_id: str, *, abandon: bool, confirm: str | None)
                               / f"{execution_id}.json", metrics)
     if not abandon and mode == "increment" and state:
         worktrees = _cleanup_worktrees(ctx, pkg, state)
-    for worktree in worktrees:
-        gitops.git(ctx.root, "worktree", "remove", "--", str(worktree))
+    removable = sum(not tree["protected"] for tree in worktrees)
+    protected = [{"worktree": item["path"].name, "paths": item["protected"][:10],
+                  "path_count": len(item["protected"])} for item in worktrees if item["protected"]]
+    if dry_run:
+        return {"ok": True, "execution_id": execution_id, "status": "preview",
+                "removable_worktrees": removable, "protected_worktrees": protected,
+                "disposable_directories": sum(len(tree["generated"]) for tree in worktrees)}
+    if protected and abandon:
+        raise AidfError("refusing cleanup: worktree contains local changes or files", protected_worktrees=protected)
+    removed = generated = 0
+    for tree in worktrees:
+        for directory in tree["generated"]:
+            try:
+                _discard_generated(directory)
+            except (AidfError, OSError) as exc:
+                protected.append({"worktree": tree["path"].name, "paths": [str(exc)], "path_count": 1})
+                break
+            generated += 1
+        else:
+            if not tree["protected"]:
+                try:
+                    gitops.git(ctx.root, "worktree", "remove", "--", str(tree["path"]))
+                except AidfError as exc:
+                    protected.append({"worktree": tree["path"].name, "paths": [exc.message], "path_count": 1})
+                else:
+                    removed += 1
+    if protected:
+        if not (removed or generated):
+            raise AidfError("refusing cleanup: worktree contains local changes or files", protected_worktrees=protected)
+        return {"ok": True, "execution_id": execution_id, "status": "partial",
+                "removed_worktrees": removed, "removed_generated_directories": generated,
+                "protected_worktrees": protected}
     shutil.rmtree(pkg)
     release_writer(ctx, execution_id)
     return {"ok": True, "execution_id": execution_id, "removed": ctx.rel(pkg),
-            "status": "abandoned" if abandon else "removed"}
+            "status": "abandoned" if abandon else "removed",
+            "removed_worktrees": removed, "removed_generated_directories": generated}
 
 
 def status_summary(ctx: Ctx, execution_id: str | None) -> dict:
@@ -1288,7 +1501,21 @@ def status_summary(ctx: Ctx, execution_id: str | None) -> dict:
         holder = read_writer(ctx)
         return {"ok": True, "writer": holder.get("execution_id") if holder else None,
                 "packages": [{k: v for k, v in p.items() if k != "touched_files"} for p in list_packages(ctx)]}
-    pkg, mode = locate(ctx, execution_id)
+    try:
+        pkg, mode = locate(ctx, execution_id)
+    except AidfError as exc:
+        if exc.message != f"execution package not found: {execution_id}":
+            raise
+        evidence = safe_join(ctx.root, f"{ctx.cfg['retention']['evidence_dir'].rstrip('/')}/{execution_id}.json")
+        if not evidence.is_file():
+            raise
+        retained = load_json_file(evidence)
+        if retained.get("execution_id") != execution_id:
+            raise
+        return {"ok": True, "execution_id": execution_id, "mode": retained["mode"],
+                "status": retained["status"], "plan_revision": retained["plan_revision"],
+                "evidence_ref": ctx.rel(evidence),
+                **({"closeout_override": retained["closeout_override"]} if retained.get("closeout_override") else {})}
     state = load_state(pkg)
     return {
         "ok": True, "execution_id": execution_id, "mode": mode, "status": state["status"],
@@ -1298,5 +1525,7 @@ def status_summary(ctx: Ctx, execution_id: str | None) -> dict:
                         **({"blocker": t["blocker"]} if t["blocker"] else {})}
                   for tid, t in ((tid, state["tasks"][tid]) for tid in state["task_order"])},
         "pending_sync": [s["id"] for s in state["pending_sync"] if s["status"] == "pending"],
+        **({"closeout_override": state["closeout"]["override"]}
+           if (state["closeout"] or {}).get("override") else {}),
     }
 

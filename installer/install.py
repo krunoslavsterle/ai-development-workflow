@@ -31,7 +31,6 @@ MANIFEST_SCHEMA_VERSION = 1
 TXN_REL = ".ai-framework/.txn"
 # source prefix -> destination prefix
 DISTRIBUTION = (
-    ("agents/", ".codex/agents/"),
     ("skills/", ".agents/skills/"),
     ("templates/", ".ai-framework/templates/"),
     ("schemas/", ".ai-framework/schemas/"),
@@ -39,7 +38,7 @@ DISTRIBUTION = (
     ("docs/", ".ai-framework/docs/"),
     ("VERSION", ".ai-framework/VERSION"),
 )
-MANAGED_PREFIXES = (".codex/agents/", ".agents/skills/", ".ai-framework/")
+MANAGED_PREFIXES = (".codex/agents/", ".pi/agents/", ".agents/skills/", ".ai-framework/")
 PROJECT_OWNED = {".codex/config.toml", ".ai-framework/project.yaml", "AGENTS.md", MANIFEST_REL}
 BOOTSTRAP = (
     ("templates/project.yaml", ".ai-framework/project.yaml"),
@@ -86,12 +85,98 @@ def check_dest(target: Path, rel: str) -> Path:
 
 # --------------------------------------------------------------------------- source
 
+def toml_string(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", r"\u007f")
+
+
+def render_codex_agent(agent: dict, shared_skills: list[str]) -> str:
+    fields = {"name": agent["name"], "description": agent["description"],
+              "developer_instructions": agent["instructions"]}
+    for source, native in (("model", "model"), ("reasoning", "model_reasoning_effort")):
+        if source in agent:
+            fields[native] = agent[source]
+    lines = [f"{key} = {toml_string(value)}" for key, value in fields.items()]
+    # Codex inherits the catalog and supports per-role exclusions. Keep project
+    # skills and the parent configuration for the assigned AIDF skills.
+    disabled_skills = [f"  {{ name = {toml_string(skill)}, enabled = false }},"
+                       for skill in shared_skills if skill not in agent["skills"]]
+    if disabled_skills:
+        lines.extend(("", "skills.config = [", *disabled_skills, "]"))
+    return "\n".join(lines) + "\n"
+
+
+def render_pi_agent(agent: dict) -> str:
+    lines = ["---", f'name: "{agent["name"]}"', "description: |-"]
+    # Pi's frontmatter parser supports literal blocks and reads quoted scalars
+    # without decoding YAML escapes.
+    lines.extend(f"  {line}" for line in agent["description"].strip().split("\n"))
+    lines.extend(("inheritProjectContext: true", "inheritSkills: false"))
+    if agent["skills"]:
+        lines.append(f'skills: "{", ".join(agent["skills"])}"')
+    if "model" in agent:
+        lines.extend(("model: |-", f'  {agent["model"]}'))
+    if "reasoning" in agent:
+        lines.append(f'thinking: {agent["reasoning"]}')
+    lines.extend(("---", "", agent["instructions"]))
+    return "\n".join(lines)
+
+
+def collect_agents(source: Path, paths: list[Path]) -> dict[str, dict]:
+    try:
+        import yaml
+    except ImportError as exc:
+        raise InstallError("PyYAML is required to generate agent definitions") from exc
+    shared_skills = sorted(path.parent.name for path in (source / "skills").glob("*/SKILL.md"))
+    files = {}
+    required = {"name", "description", "instructions", "skills"}
+    optional = {"model", "reasoning"}
+    for path in paths:
+        try:
+            agent = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, yaml.YAMLError) as exc:
+            raise InstallError(f"cannot read {path.relative_to(source)}: {exc}") from exc
+        label = path.relative_to(source)
+        if not isinstance(agent, dict) or not required <= agent.keys() <= required | optional:
+            raise InstallError(f"{label}: expected name, description, instructions, skills, and optional model and reasoning")
+        for key in agent.keys() - {"skills"}:
+            if not isinstance(agent[key], str) or not agent[key].strip():
+                raise InstallError(f"{label}: {key} must be a nonempty string")
+        name = agent["name"]
+        if name != path.stem or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):
+            raise InstallError(f"{label}: name must be a lowercase slug matching the file name")
+        skills = agent["skills"]
+        if not isinstance(skills, list) or any(skill not in shared_skills for skill in skills):
+            raise InstallError(f"{label}: skills must list names of shared AIDF skills")
+        if "reasoning" in agent and agent["reasoning"] not in ("minimal", "low", "medium", "high", "xhigh"):
+            raise InstallError(f"{label}: reasoning must be minimal, low, medium, high or xhigh")
+        if "model" in agent and any(char.isspace() for char in agent["model"]):
+            raise InstallError(f"{label}: model must be a single model ID")
+        codex = render_codex_agent(agent, shared_skills)
+        files[f".codex/agents/{name}.toml"] = {"content": codex.encode(), "mode": "644"}
+        files[f".pi/agents/{name}.md"] = {"content": render_pi_agent(agent).encode(), "mode": "644"}
+    return files
+
+
 def collect_source(source: Path) -> dict[str, dict]:
-    files: dict[str, dict] = {}
-    for src_prefix, dest_prefix in DISTRIBUTION:
+    agents_dir = source / "agents"
+    if agents_dir.is_symlink():
+        raise InstallError("symbolic link in distribution source: agents")
+    agent_paths = sorted(agents_dir.glob("*.yaml"))
+    distribution = DISTRIBUTION
+    if agent_paths:
+        if any(path.is_symlink() for path in agent_paths):
+            raise InstallError("symbolic link in canonical agent definitions")
+        if any(agents_dir.glob("*.toml")):
+            raise InstallError("canonical agent definitions coexist with legacy Codex files")
+        files = collect_agents(source, agent_paths)
+    else:
+        # Older pins ship ready-made Codex definitions.
+        files = {}
+        distribution = (("agents/", ".codex/agents/"), *distribution)
+    for src_prefix, dest_prefix in distribution:
         src = source / src_prefix.rstrip("/")
         if src.is_file():
-            files[dest_prefix] = {"src": src, "mode": "644"}
+            files[dest_prefix] = {"content": src.read_bytes(), "mode": "644"}
             continue
         if not src.is_dir():
             raise InstallError(f"distribution source missing in revision: {src_prefix}")
@@ -101,12 +186,12 @@ def collect_source(source: Path) -> dict[str, dict]:
             if not path.is_file() or SKIP_PARTS.intersection(path.parts) or path.suffix == ".pyc":
                 continue
             rel = dest_prefix + path.relative_to(src).as_posix()
-            files[rel] = {"src": path, "mode": "755" if os.access(path, os.X_OK) else "644"}
+            files[rel] = {"content": path.read_bytes(), "mode": "755" if os.access(path, os.X_OK) else "644"}
     for rel in files:
         if rel in PROJECT_OWNED or not rel.startswith(MANAGED_PREFIXES) or not safe_rel(rel):
             raise InstallError(f"distribution would manage a forbidden path: {rel}")
     for info in files.values():
-        info["sha256"] = file_hash(info["src"])
+        info["sha256"] = sha256(info["content"])
     return files
 
 
@@ -426,7 +511,7 @@ def run(args: argparse.Namespace) -> int:
         for op in ops:
             info = files.get(op["path"])
             if op["action"] in ("add", "restore", "update", "chmod"):
-                transaction.apply(op["path"], info["src"].read_bytes(), info["mode"])
+                transaction.apply(op["path"], info["content"], info["mode"])
             elif op["action"] == "remove":
                 transaction.apply(op["path"], None, None)
         for rel in bootstrap:

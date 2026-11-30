@@ -40,17 +40,20 @@ DEFAULTS: dict[str, Any] = {
         "default_review_policy": "full",
         "rereview": "delta",
         "reviewer_runs_validation": False,
+        "write_e2e_tests": False,
     },
     "execution": {"directory": ".agent-work/", "snapshot_exclude": [], "max_parallel_agents": 4},
     "retention": {
         "evidence_dir": ".agent-work/evidence/",
         "metrics_dir": ".agent-work/metrics/",
         "keep_logs": "failed",
+        "cleanup_after_closeout": True,
+        "generated_worktree_paths": [],
     },
     "models": {
         "default_worker": "worker-strong",
         "default_reasoning": "medium",
-        "default_reviewer_reasoning": "medium",
+        "default_reviewer_reasoning": "high",
         "profiles": {},
         "fallback": "escalate",
     },
@@ -151,6 +154,13 @@ def _normalize_profile(name: str, raw: Any, errors: list[str]) -> dict:
                 errors.append(f"{where}.report: expected {{format: junit, path: <relative glob>}}")
             elif not is_safe_relative(report["path"]):
                 errors.append(f"{where}.report.path: unsafe path")
+        inputs = step.get("inputs")
+        if inputs is not None and (not isinstance(inputs, list) or not inputs
+                                   or not all(is_safe_relative(path) and not path.startswith(":") for path in inputs)):
+            errors.append(f"{where}.inputs: expected nonempty repository-relative Git pathspecs")
+        exact_commit = step.get("exact_commit")
+        if exact_commit is not None and not isinstance(exact_commit, bool):
+            errors.append(f"{where}.exact_commit: must be a boolean")
         steps.append({
             "name": step_name,
             "run": run,
@@ -158,6 +168,8 @@ def _normalize_profile(name: str, raw: Any, errors: list[str]) -> dict:
             "timeout_seconds": timeout,
             "required": bool(step.get("required", True)),
             "report": report,
+            **({"inputs": inputs} if inputs is not None else {}),
+            **({"exact_commit": exact_commit} if exact_commit is not None else {}),
         })
     if not isinstance(manual, list) or not all(isinstance(item, str) for item in manual):
         errors.append(f"validation.profiles.{name}.manual: must be a list of strings")
@@ -232,7 +244,7 @@ def validate_config(raw: Any) -> tuple[dict, list[str], list[str]]:
     workflow = cfg["workflow"]
     for key in ("single_writer", "require_plan_approval", "require_independent_review",
                 "require_manual_acceptance", "standalone_requires_approval",
-                "reuse_worker_sessions", "reuse_reviewer_sessions", "reviewer_runs_validation"):
+                "reuse_worker_sessions", "reuse_reviewer_sessions", "reviewer_runs_validation", "write_e2e_tests"):
         if not isinstance(workflow.get(key), bool):
             errors.append(f"workflow.{key}: must be true or false")
     attempts = workflow.get("max_fix_attempts")
@@ -267,6 +279,12 @@ def validate_config(raw: Any) -> tuple[dict, list[str], list[str]]:
             errors.append(f"retention.{key}: must be a safe relative path")
     if retention.get("keep_logs") not in KEEP_LOGS:
         errors.append(f"retention.keep_logs: must be one of {', '.join(KEEP_LOGS)}")
+    if not isinstance(retention.get("cleanup_after_closeout"), bool):
+        errors.append("retention.cleanup_after_closeout: must be true or false")
+    generated = retention.get("generated_worktree_paths")
+    if not isinstance(generated, list) or not all(is_safe_relative(path) and Path(path).as_posix() == path
+                                                  for path in generated):
+        errors.append("retention.generated_worktree_paths: must be exact canonical paths relative to a worktree")
 
     # Validation profiles
     validation = cfg["validation"]
@@ -344,7 +362,7 @@ def validate_config(raw: Any) -> tuple[dict, list[str], list[str]]:
     else:
         if "orchestrator" in model_profiles:
             model_profiles.pop("orchestrator")
-            warnings.append("models.profiles.orchestrator is obsolete; configure the main session in .codex/config.toml")
+            warnings.append("models.profiles.orchestrator is obsolete; configure the main session in the runtime's project settings")
         for agent, profile in model_profiles.items():
             if agent_role(cfg, agent) is None:
                 errors.append(f"models.profiles.{agent}: unknown agent")
@@ -411,8 +429,8 @@ def check_config_files(root: Path, cfg: dict) -> list[str]:
                 if isinstance(item, str) and is_safe_relative(item) and not (root / item).exists():
                     warnings.append(f"{section}.{key}: '{item}' does not exist")
     for name, ext in cfg["agents"]["extensions"].items():
-        if not (root / ".codex" / "agents" / f"{name}.toml").is_file():
-            warnings.append(f"agents.extensions.{name}: .codex/agents/{name}.toml not found")
+        if not any((root / path).is_file() for path in (f".codex/agents/{name}.toml", f".pi/agents/{name}.md")):
+            warnings.append(f"agents.extensions.{name}: no native agent definition found in .codex/agents or .pi/agents")
         skill = ext.get("skill")
         if skill and not (root / ".agents" / "skills" / skill / "SKILL.md").is_file():
             warnings.append(f"agents.extensions.{name}.skill: .agents/skills/{skill}/SKILL.md not found")

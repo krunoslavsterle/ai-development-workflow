@@ -30,26 +30,30 @@ Explain non-default assignments in the overview when they need an approval decis
 
 ## Mapping logical profiles to real models
 
-Generic agent files deliberately lock no model (a `model` in a Codex agent file cannot be
-overridden at spawn). The project maps agents to models:
+The stock definitions leave model and effort unset so the project can select them
+at dispatch through its profile mapping:
 
 ```yaml
 models:
   default_worker: worker-strong
   default_reasoning: medium
-  default_reviewer_reasoning: medium
+  default_reviewer_reasoning: high
   fallback: escalate            # escalate | block | parent
   profiles:
     worker-weak:   { model: gpt-6.2-sol, plan_reasoning: low }
-    worker-strong: { model: gpt-6.2-sol, plan_reasoning: medium, escalation_reasoning: high }
-    reviewer:      { model: <capable-model>, reasoning: [medium, high] }
+    worker-strong: { model: gpt-6.2-sol, plan_reasoning: high }
+    reviewer:      { model: gpt-6.2-sol, reasoning: [high] }
 ```
 
 `aidf model <agent> --reasoning <level>` shows the resolved role, model, reasoning
-and fresh-context request. Translate those fields to the parameters your spawn
-tool actually exposes. If a project agent file locks the model or reasoning to
-a value that conflicts with the assignment, resolve the reported conflict before
-spawning. The generic agent files leave both settings open.
+and fresh-context request. Map those fields to the parameters your harness exposes.
+Codex agent files can lock a model or effort, and the helper reports conflicts with
+the assignment for existing Codex profiles. Pi resolves its native defaults and
+overrides in `pi-subagents`. Confirm the effective assignment when registering the session.
+If a project defines the same extension role in both harnesses, use compatible
+settings with the shared AIDF profile. The helper still checks any Codex file lock
+for that role, and an Increment receipt rejects an actual model or effort that
+differs from an explicit reserved assignment.
 
 - No `model` for an agent: the runtime default subagent/parent model is used and `aidf`
   says so in `notes`. Projects that want separate models must map them.
@@ -62,8 +66,9 @@ spawning. The generic agent files leave both settings open.
   and `--reasoning`. The requested assignment is stored separately. When a
   runtime field is unavailable, leave it unset.
 
-The main session orchestrates planning and execution through the two increment skills. Older projects may remove the obsolete models.profiles.orchestrator entry. The updater preserves project-owned configuration. Set its startup model and effort in the trusted project’s .codex/config.toml or when starting Codex,
-e.g. `codex -m <model> -c model_reasoning_effort="low"` for an economical orchestrator.
+The main session orchestrates planning and execution. Set its startup model and effort
+in the harness's project settings or at startup. Older projects may remove the obsolete
+`models.profiles.orchestrator` entry.
 
 ## Escalation
 

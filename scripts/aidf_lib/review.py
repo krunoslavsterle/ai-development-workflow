@@ -162,10 +162,8 @@ def _candidate_metadata(state: dict, review: dict) -> dict:
     }
 
 
-def _check_review_inputs(ctx: Ctx, state: dict, manifest: dict, target: ValidationTarget) -> None:
-    profile, steps = package_gate_steps(ctx.cfg, state, manifest)
-    unmet = evidence_gate(state["integration"], profile, steps, target.snapshot,
-                          plan_revision=target.plan_revision, commit=target.commit)
+def _check_review_inputs(ctx: Ctx, state: dict, manifest: dict) -> None:
+    unmet = packages.integration_evidence_issues(ctx, state, manifest)
     if unmet:
         raise AidfError("integration review requires passing evidence for the current candidate", unmet=unmet)
 
@@ -209,26 +207,15 @@ def _candidate_review_brief(ctx: Ctx, pkg: Path, state: dict, review: dict,
     }
 
 
-def _review_base(ctx: Ctx, state: dict, target: ValidationTarget, opts: dict) -> tuple[str, str, str | None]:
+def _review_base(ctx: Ctx, state: dict, target: ValidationTarget) -> str:
     approved_base = state["base_commit"]
     if not gitops.commit_exists(ctx.root, approved_base) or not gitops.is_ancestor(ctx.root, approved_base, target.commit):
         raise AidfError("approved baseline is unavailable or outside the integration history")
-    previous = next((review for review in reversed(state["integration"]["reviews"])
-                     if review["verdict"] in ("APPROVED", "BLOCKED") and review.get("plan_revision") == target.plan_revision), None)
-    if not previous:
-        return "full", approved_base, None
-    if state["integration"]["outstanding_findings"] and previous["target"] == target.commit:
-        raise AidfError("integrate fixes on a new candidate before reopening the review")
-    if opts.get("full") or ctx.cfg["workflow"]["rereview"] == "full":
-        return "full", approved_base, opts.get("reason") or "full review requested by policy or by the orchestrator"
-    baseline = previous["target"]
-    if not gitops.commit_exists(ctx.root, baseline) or not gitops.is_ancestor(ctx.root, baseline, target.commit):
-        return "full", approved_base, "prior reviewed commit is unavailable or outside the candidate history"
-    return "delta", baseline, None
+    return approved_base
 
 
 def _start_candidate_review(ctx: Ctx, pkg: Path, opts: dict) -> dict:
-    with packages.slot_guard(ctx):
+    with packages.slot_guard(ctx), packages.integration_guard(ctx, pkg.name):
         state = load_state(pkg)
         manifest, review_cfg, target = _review_inputs(ctx, pkg, state, "start")
         reviews = state["integration"]["reviews"]
@@ -237,30 +224,26 @@ def _start_candidate_review(ctx: Ctx, pkg: Path, opts: dict) -> dict:
             raise AidfError("the open integration review is stale; reconcile its reviewer before starting a new round",
                             review_id=previous["id"], session_id=previous.get("reviewer_session"))
         final = all(task["phase"] == "integrated" for task in state["tasks"].values())
-        early_gate = review_cfg.get("early_gate")
-        if not final and (not isinstance(early_gate, str) or not early_gate.strip()):
+        if not final:
             raise AidfError("integration review requires all tasks to be integrated")
-        _check_review_inputs(ctx, state, manifest, target)
         if previous and previous["verdict"] is None:
             return _candidate_review_brief(ctx, pkg, state, previous, target, review_cfg)
         if (previous and previous["verdict"] == "APPROVED" and not previous.get("superseded")
                 and _matches_target(previous, target) and previous.get("final") == final):
             return _candidate_review_brief(ctx, pkg, state, previous, target, review_cfg)
+        if any(entry.get("final") and entry["verdict"] in ("APPROVED", "BLOCKED") for entry in reviews):
+            raise AidfError("the single integration review is complete; resolve findings with verification evidence")
         packages.check_slot_capacity(ctx, state, runtime_limit=opts.get("runtime_limit"),
                                      open_sessions=opts.get("open_sessions"))
-        review_type, base, expansion = _review_base(ctx, state, target, opts)
+        base = _review_base(ctx, state, target)
         number = len(reviews) + 1
         spawn = spawn_parameters(ctx, review_cfg.get("reviewer", "reviewer"), review_cfg.get("reasoning", "high"))
         entry = {
             "id": f"IR{number:02d}", "ref": f"execution/reviews/integration-R{number:02d}.md",
-            "type": review_type, "base": base, "base_tree": gitops.git(ctx.root, "rev-parse", f"{base}^{{tree}}").strip(),
+            "type": "full", "base": base, "base_tree": gitops.git(ctx.root, "rev-parse", f"{base}^{{tree}}").strip(),
             "target": target.commit, "tree": target.snapshot, "plan_revision": target.plan_revision,
             "verdict": None, "reviewer_session": None, "started_at": now_iso(precise=True), "spawn": spawn, "final": final,
         }
-        if expansion:
-            entry["scope_expansion_reason"] = expansion
-        if not final:
-            entry["early_gate"] = early_gate
         brief = _candidate_review_brief(ctx, pkg, state, entry, target, review_cfg)
         with mutate(pkg) as current:
             _require_same_revision(current, state)
@@ -332,15 +315,24 @@ def _candidate_findings(metadata: dict, state: dict, manifest: dict, review: dic
         known_steps = set(manifest["_resolved"][owner]["checks"]) | package_checks
         if not isinstance(checks, list) or not all(isinstance(check, str) and check in known_steps for check in checks):
             raise AidfError("integration finding references an unknown validation step", finding=fid)
+        verification = finding.get("verification", "test")
+        if verification not in ("test", "procedure", "evidence"):
+            raise AidfError("finding verification must be test, procedure or evidence", finding=fid)
+        if verification == "evidence" and (not checks or not set(checks) <= package_checks):
+            raise AidfError("evidence findings must name configured integration checks", finding=fid)
         evidence = finding.get("evidence", [])
         if not isinstance(evidence, list) or not all(_nonempty(ref) for ref in evidence):
             raise AidfError("integration finding evidence must be a list of references", finding=fid)
         seen.add(fid)
-    blockers = {finding["id"] for finding in findings if finding["severity"] in ("major", "critical")}
+    blockers = {finding["id"] for finding in findings if _repair_finding(finding)}
     if set(resolutions) != outstanding - blockers or not all(_nonempty(reason) for reason in resolutions.values()):
         raise AidfError("resolutions must explain every removed or downgraded blocker",
                         unresolved=sorted(outstanding - blockers - resolutions.keys()))
     return findings, resolutions
+
+
+def _repair_finding(finding: dict) -> bool:
+    return finding["severity"] in ("major", "critical") and finding.get("verification") != "evidence"
 
 
 def _candidate_verdict(ctx: Ctx, pkg: Path, action: str, opts: dict) -> dict:
@@ -351,7 +343,7 @@ def _candidate_verdict(ctx: Ctx, pkg: Path, action: str, opts: dict) -> dict:
     if not _matches_target(review, target):
         raise AidfError("integration review target no longer matches the current candidate")
     if action == "pass":
-        _check_review_inputs(ctx, state, manifest, target)
+        _check_review_inputs(ctx, state, manifest)
     verdict = {"pass": "APPROVED", "fail": "BLOCKED"}[action]
     metadata = _read_artifact(pkg, review)
     for field, expected in _candidate_metadata(state, review).items():
@@ -360,15 +352,16 @@ def _candidate_verdict(ctx: Ctx, pkg: Path, action: str, opts: dict) -> dict:
     if metadata.get("verdict") != verdict:
         raise AidfError(f"review front matter verdict does not match requested {verdict}")
     _, steps = package_gate_steps(ctx.cfg, state, manifest)
-    findings, resolutions = _candidate_findings(metadata, state, manifest, review, {step["name"] for step in steps})
+    findings, resolutions = _candidate_findings(metadata, state, manifest, review,
+                                                {step["name"] for step in steps if step.get("required", True)})
     owners: dict[str, list[str]] = {}
     blockers = []
     for finding in findings:
-        if finding["severity"] in ("major", "critical"):
+        if _repair_finding(finding):
             blockers.append(finding["id"])
             owners.setdefault(finding["task_id"], []).append(finding["id"])
     if bool(blockers) != (verdict == "BLOCKED"):
-        raise AidfError(f"{verdict} disagrees with the presence of major or critical findings")
+        raise AidfError(f"{verdict} disagrees with the presence of major or critical repair findings")
     if opts.get("findings") is not None and set(opts["findings"]) != set(blockers):
         raise AidfError("--findings does not match the blocking finding IDs in the review artifact")
     prior_findings = {finding["id"]: finding for entry in state["integration"]["reviews"]
@@ -435,8 +428,8 @@ def integration_review(ctx: Ctx, execution_id: str, action: str, opts: dict) -> 
     if mode != "increment":
         return _legacy_integration_review(ctx, pkg, mode, action, opts)
     state = load_state(pkg)
+    if action == "start":
+        return _start_candidate_review(ctx, pkg, opts)
     target = integration_target(ctx, pkg, state)
     with bound_validation_guard(pkg, target.checkout):
-        if action == "start":
-            return _start_candidate_review(ctx, pkg, opts)
         return _candidate_verdict(ctx, pkg, action, opts)

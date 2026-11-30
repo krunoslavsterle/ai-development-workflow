@@ -168,7 +168,8 @@ class NextTests(IncrementFixture, InstalledCliTestCase):
             self.aidf("task", execution_id, task, "submit", "--attempt", "1")
             self.aidf("task", execution_id, task, "integrate", "--attempt", "1")
         step = self.next(execution_id)
-        self.assertEqual(step["action"], "integration-validation")
+        self.assertEqual(step["action"], "integration-review-start")
+        self.assertEqual(step["parallel"]["action"], "integration-validation")
         integration = self.read_state(package)["integration"]
         self.validation_receipt(package, None, integration["worktree"])
         self.assertEqual(self.next(execution_id)["action"], "integration-review-start")
@@ -187,6 +188,8 @@ class NextTests(IncrementFixture, InstalledCliTestCase):
         before = state_path.read_bytes()
         _, listing = self.aidf("next", execution_id, "--all")
         self.assertEqual(state_path.read_bytes(), before)
+        _, resume = self.aidf("resume", execution_id)
+        self.assertEqual(resume["next"]["task"], "A")
         self.assertEqual([(item["task"], item["action"]) for item in listing["next"]],
                          [("A", "start"), ("B", "start"), ("C", "wait")])
         a, b = (self.reserve(execution_id, task) for task in ("A", "B"))

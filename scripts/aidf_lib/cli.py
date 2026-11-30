@@ -133,6 +133,17 @@ def build_parser() -> argparse.ArgumentParser:
     integ.add_argument("--runtime-limit", type=int)
     integ.add_argument("--open-sessions", type=int)
 
+    finding = sub.add_parser("finding", help="verify or consult on a final integration review finding")
+    finding.add_argument("execution_id")
+    finding.add_argument("finding_id")
+    finding.add_argument("action", choices=["red", "green", "consult", "withdraw"])
+    finding.add_argument("--attempt", type=int, help="assigned worker fix attempt")
+    finding.add_argument("--command", dest="verification_command", help="test or verification command")
+    finding.add_argument("--expect", help="text identifying the expected test failure")
+    finding.add_argument("--timeout", type=int)
+    finding.add_argument("--session", help="original reviewer session ID")
+    finding.add_argument("--reference", help="reference to the consultation request or withdrawal reply")
+
     sync = sub.add_parser("sync", help="documentation synchronization records")
     sync.add_argument("execution_id")
     sync.add_argument("action", choices=["add", "done", "list"])
@@ -175,11 +186,14 @@ def build_parser() -> argparse.ArgumentParser:
     close.add_argument("execution_id")
     close.add_argument("--architecture", required=True, choices=["updated", "unchanged"])
     close.add_argument("--note")
+    close.add_argument("--override", action="store_true", help="close an increment on an explicit user decision despite unmet gates")
+    close.add_argument("--reason", help="user decision and reason for --override")
 
     clean = sub.add_parser("cleanup", help="remove a closed-out package (or an explicitly abandoned one)")
     clean.add_argument("execution_id")
     clean.add_argument("--abandon", action="store_true")
     clean.add_argument("--confirm", metavar="EXECUTION_ID")
+    clean.add_argument("--dry-run", action="store_true", help="show disposable artifacts and preserved worktrees")
 
     met = sub.add_parser("metrics", help="aggregate usage metrics for a package")
     met.add_argument("execution_id", nargs="?")
@@ -212,6 +226,7 @@ def _doctor(args) -> dict:
             add("codex>=0.149.0", False, str(exc))
     else:
         add("codex>=0.149.0", False, "codex not found on PATH (helpers work without it)")
+    add("pi", shutil.which("pi") is not None, "Pi delegation uses the pi-subagents extension")
     try:
         root = find_project_root(args.root)
     except AidfError as exc:
@@ -226,10 +241,11 @@ def _doctor(args) -> dict:
     except AidfError as exc:
         add("git repository", False, exc.message)
     for agent in BUILTIN_AGENTS:
-        if not (root / ".codex" / "agents" / f"{agent}.toml").is_file():
-            add(f"agent {agent}", False, "missing .codex/agents file")
+        for rel in (f".codex/agents/{agent}.toml", f".pi/agents/{agent}.md"):
+            if not (root / rel).is_file():
+                add(f"agent {agent}", False, f"missing {rel}")
     skills = ("plan-increment", "execute-increment", "execute-standalone", "implement-task", "review-task",
-              "close-increment", "close-standalone")
+              "close-increment", "close-standalone", "ponytail")
     missing = [s for s in skills if not (root / ".agents" / "skills" / s / "SKILL.md").is_file()]
     add("skills", not missing, ", ".join(missing))
     if not errors:
@@ -238,7 +254,7 @@ def _doctor(args) -> dict:
         add(f"{exec_dir}/ ignored by git", ignored or not (root / exec_dir).exists(),
             "" if ignored else "create it with `aidf status` or add it to .gitignore")
         warnings.extend(check_config_files(root, cfg))
-    result = {"ok": all(c["ok"] for c in checks if not c["check"].startswith("codex")),
+    result = {"ok": all(c["ok"] for c in checks if c["check"] not in ("codex>=0.149.0", "pi")),
               "framework_version": framework_version(), "project_root": str(root), "checks": checks}
     if warnings:
         result["warnings"] = warnings
@@ -305,6 +321,10 @@ def dispatch(args) -> dict:
                                    "runtime_limit": args.runtime_limit, "open_sessions": args.open_sessions,
                                    "review_id": args.review_id, "reviewer_stopped": args.reviewer_stopped,
                                    "reason": args.reason, "session": args.session})
+    if cmd == "finding":
+        from .findings import finding_event
+        return finding_event(ctx, args.execution_id, args.finding_id, args.action,
+                             {**vars(args), "command": args.verification_command})
     if cmd == "sync":
         return sync_event(ctx, args.execution_id, args.action, item=args.item, task=args.task,
                           sync_id=args.sync_id, ref=args.ref)
@@ -327,9 +347,11 @@ def dispatch(args) -> dict:
     if cmd == "resume":
         return resume_cmd(ctx, args.execution_id)
     if cmd == "closeout":
-        return closeout(ctx, args.execution_id, args.architecture, args.note)
+        if args.override != bool((args.reason or "").strip()):
+            raise AidfError("manual closeout requires both --override and --reason")
+        return closeout(ctx, args.execution_id, args.architecture, args.note, override_reason=args.reason if args.override else None)
     if cmd == "cleanup":
-        return cleanup(ctx, args.execution_id, abandon=args.abandon, confirm=args.confirm)
+        return cleanup(ctx, args.execution_id, abandon=args.abandon, confirm=args.confirm, dry_run=args.dry_run)
     if cmd == "metrics":
         from .metrics import collect, collect_direct
         if args.session:
@@ -344,7 +366,7 @@ def dispatch(args) -> dict:
         from .config import agent_role, model_profile
         if agent_role(ctx.cfg, args.agent) is None:
             if args.agent == "orchestrator":
-                raise AidfError("The main session orchestrates. Set model and model_reasoning_effort in .codex/config.toml.")
+                raise AidfError("The main session orchestrates. Configure its model and reasoning in the runtime's project settings.")
             raise AidfError(f"unknown agent: {args.agent}")
         reasoning = args.reasoning or model_profile(ctx.cfg, args.agent)["plan_reasoning"] or ctx.cfg["models"]["default_reasoning"]
         return {"ok": True, **spawn_parameters(ctx, args.agent, reasoning)}

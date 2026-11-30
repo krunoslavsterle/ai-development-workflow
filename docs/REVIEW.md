@@ -5,22 +5,29 @@ Contracts for independent review and failure handling. Procedures: `review-task`
 
 ## Increment candidate review
 
-After task integration, run package validation for the exact integration commit, then open the independent review with `aidf integration <exec> start`. A configured `integration.review.early_gate` records the critical contract or mandatory project gate that warrants a preliminary review. Final acceptance requires review of the fully integrated candidate.
+Start one full independent review once all tasks are integrated. The orchestrator can run
+the configured integration checks that preserve the checkout while the reviewer reads the frozen candidate. The reviewer
+supplies a bound artifact with a verdict and all concrete findings identified in the pass.
+An open reservation can be recovered with `aidf integration <exec> reconcile --review-id <round>
+--reviewer-stopped --session <session-id> --reason "<reason>"`. Omit the session only when the
+reviewer never started. An aborted reservation does not count as a completed review.
 
-The review reservation uses a project slot. The orchestrator registers the independent reviewer against the round and candidate. Previous worker and fix sessions for every task in the package are ineligible. A runtime session already active in another package cannot bind to the review.
+Major and critical code or procedure findings put their owners into `fix-needed`. A finding with
+`verification: evidence` names required integration steps and leaves the review open while the
+orchestrator supplies the results. A completed verdict retains its original target and artifact.
 
-If the reviewer is lost or an early review becomes stale after integration advances, confirm that the old reviewer stopped and explicitly reconcile its round. Pass its registered session ID for a bound review.
+Group the fixes in one repair round. Workers record the specific failure on the baseline or a
+test-only commit with `aidf finding <exec> <finding> red --attempt <n> --command ... --expect ...`.
+They commit a fix and record the pass with `green --attempt <n>`, using the same regression.
+For non-testable findings the reviewer can specify `verification: procedure`, with a direct green
+command and evidence. The orchestrator uses the passing worker evidence when its tree matches the
+integrated candidate or runs `green` on the integration checkout. A new review is unnecessary.
 
-```bash
-aidf integration <exec> reconcile --review-id <round> --reviewer-stopped --session <session-id> --reason "<reason>"
-aidf integration <exec> start
-```
-
-For a reservation where the runtime confirms a reviewer never started, omit `--session`. Reconciliation retains the old review artifact and records the round as `ABORTED` before releasing its slot. Start the replacement on the current candidate.
-
-The returned brief identifies the integration checkout, approved baseline, target commit and tree, artifact path and diff. The reviewer copies the registered brief metadata to the artifact and records `APPROVED` or `BLOCKED`. The orchestrator records the matching decision through `aidf integration <exec> pass` or `fail`.
-
-Major and critical findings carry a stable ID and owning task, location, scenario, consequence and expected outcome. Planned check names and evidence references can be included. Blockers put their owners into `fix-needed` while retaining the earlier attempt and its integration commit. The delta review compares the last reviewed commit to the new candidate after the fixes are integrated. Each removed or downgraded blocker requires an explanation in `resolutions`. Minor findings may remain open. Repeated findings without new evidence are returned for escalation.
+When a worker cannot reproduce or resolve findings, group questions by task and relay one
+consultation to the original reviewer. Record the request with `finding ... consult --session ...
+--reference ...` and an actual withdrawal, if received, with `finding ... withdraw`. Escalate
+remaining blockers in one user decision. Additional fix assignments require an explicit
+decision reference. Record acceptance after verified resolutions and integration checks.
 
 ## Standalone task phases
 
@@ -65,7 +72,7 @@ Complete task-scoped diff against acceptance criteria, technical contracts, arch
 boundaries, correctness, required tests and regressions. Additional code is read only when
 needed.
 
-## Delta review
+## Standalone delta review
 
 After a fix, the same reviewer session (when available and still useful) checks: changes
 since the last reviewed snapshot, every previous blocking finding, regressions caused by the
@@ -104,7 +111,7 @@ Reviewers must not create new subjective requirements in later rounds.
 
 ## Retry and escalation
 
-Default fix budget: `workflow.max_fix_attempts: 2` per task (an upper bound, not a target).
+For Standalone, the default fix budget is `workflow.max_fix_attempts: 2` per task (an upper bound, not a target).
 `fix-start` consumes one attempt and is refused when the budget is exhausted. New agents,
 new sessions or restarting the main session never reset the budget. Only an explicit user
 decision extends it (`extend-budget --by N --reason ...`).

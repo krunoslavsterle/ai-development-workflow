@@ -74,8 +74,10 @@ if [[ "$REF" =~ ^v[0-9] ]] && [ "v$(cat "$STAGING/source/VERSION")" != "$REF" ];
 fi
 
 INSTALLER="$STAGING/source/installer/install.py"
-# A v2 launcher keeps its package guard when applying an older v1 payload.
-if [ "$MODE" = update ] && [[ "$(git -C "$FRAMEWORK_DIR" show HEAD:VERSION)" == 2.* && "$(cat "$STAGING/source/VERSION")" == 1.* ]]; then
+# Use the current checkout's installer for legacy payloads so rollback can read
+# newer managed paths and still applies the current unfinished-package guard.
+canonical_agents=("$STAGING/source/agents/"*.yaml)
+if [ "$MODE" = update ] && [ ! -e "${canonical_agents[0]}" ] && [ ! -L "${canonical_agents[0]}" ]; then
   INSTALLER="$STAGING/rollback-installer.py"
   git -C "$FRAMEWORK_DIR" show HEAD:installer/install.py > "$INSTALLER"
 fi

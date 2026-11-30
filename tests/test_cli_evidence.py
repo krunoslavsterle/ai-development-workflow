@@ -191,8 +191,8 @@ class ValidationEvidenceTests(InstalledCliTestCase):
         ctx, execution_id, pkg, checkout = candidate_fixture(self, configure=configure)
         target = load_state(pkg)["integration"]["commit"]
         common = dict(profile=None, steps=None, owner=None, keep_going=False, timeout=None)
-        with self.assertRaisesRegex(AidfError, "passing evidence"):
-            review.integration_review(ctx, execution_id, "start", {})
+        opened = review.integration_review(ctx, execution_id, "start", {})
+        self.assertEqual(opened["target_commit"], target)
         with self.assertRaisesRegex(AidfError, "not the current"):
             validation.run_validation(ctx, execution_id, None, integration=True, candidate=self.base_commit, **common)
         accepted = validation.run_validation(ctx, execution_id, None, integration=True, candidate=target, **common)
@@ -211,7 +211,8 @@ class ValidationEvidenceTests(InstalledCliTestCase):
             return result
 
         with patch.object(validation, "run_step", side_effect=move_after_run):
-            stale = validation.run_validation(ctx, execution_id, None, integration=True, candidate=target, **common)
+            stale = validation.run_validation(ctx, execution_id, None, integration=True, candidate=target,
+                                              **{**common, "steps": ["integration-test"]})
         self.assertEqual(stale["status"], "stale")
         self.assertTrue((pkg / stale["steps"][0]["log_ref"]).is_file())
         state = load_state(pkg)

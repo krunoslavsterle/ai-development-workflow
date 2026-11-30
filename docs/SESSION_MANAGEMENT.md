@@ -1,26 +1,14 @@
 # Session management
 
-Session reuse, handovers, checkpoints and resume. Codex specifics: `CODEX_COMPATIBILITY.md`.
+Session reuse, handovers, checkpoints and resume. See [runtime compatibility](AGENT_DEFINITIONS.md)
+for the capabilities verified on each harness.
 
 ## Native subagent operations
 
-Agents are Codex subagents. Tool names depend on the runtime's multi-agent version:
-
-| Operation | multi-agent v2 (current models) | multi-agent v1 |
-|---|---|---|
-| spawn | `spawn_agent` (`task_name`, `message`, `agent_type`, `model`, `reasoning_effort`, `fork_turns`) | `spawn_agent` (`message`, `agent_type`, `model`, `reasoning_effort`, `fork_context`) |
-| follow-up | `followup_task` / `send_message` (`target`) | `send_input` (`target`) |
-| wait | `wait_agent` | `wait_agent` |
-| close | none - sessions end with the parent | `close_agent` |
-| resume | follow-up to an existing agent | `resume_agent` |
-
-Rules:
-
-- Use the role from `spawn.agent_type` with the runtime's role parameter. If the
+- Use the role from the brief's `spawn.agent_type` with the native role selector. If the
   runtime cannot select the required role, report that limitation.
-- Request a fresh context. Use `fork_turns: "none"` where available or turn off
-  `fork_context` on surfaces that expose it.
-- Map the brief's model and reasoning to the supported runtime arguments. Confirm
+- Request fresh context for new subagents. Map the brief's model and reasoning
+  to the supported runtime arguments. Confirm
   what the runtime actually selected when the surface reports it.
 - Use only the tools the runtime actually offers. If subagents are unavailable, the main
   session cannot provide independent review; block and report instead of self-reviewing.
@@ -28,6 +16,8 @@ Rules:
 Record every session the orchestrator creates:
 `aidf session <exec> --task <task> --role worker|reviewer --id <agent id/path> --model <m> --reasoning <r>`.
 Workstream mapping `workstream -> active worker session` lives in the execution state.
+Session IDs are scoped to the runtime that created them. Resume a package with the
+same harness and verify the recorded sessions there.
 
 ## Handovers
 
@@ -141,6 +131,5 @@ together. Recover stale snapshots through resubmission and review.
 
 ## Prompt caching and compaction
 
-Codex prompt caching is automatic; stable instructions and small role-specific context make
-it effective. Keep automatic compaction; do not force compaction after each task. There are
-no hard token limits that could cut off legitimate complex work.
+Stable instructions and small role-specific context help the harness use prompt caching.
+Keep automatic compaction when available and let the harness choose when to compact.

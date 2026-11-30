@@ -7,7 +7,8 @@ Maintainer/installation reference. Not runtime context for agents.
 - Linux (macOS likely works; not tested), Bash, Git, `tar`
 - Python 3.11+ with PyYAML (`python3 -m pip install --user pyyaml` or the distribution
   package `python3-yaml`). Nothing is installed automatically.
-- Codex CLI 0.149.0+ in the consumer project (see `CODEX_COMPATIBILITY.md`)
+- To run the installed agents, use Codex CLI 0.149.0+ or Pi with `pi-subagents`.
+  Generation requires only the installation tools above. See [agent definitions](AGENT_DEFINITIONS.md).
 
 ## Install
 
@@ -23,7 +24,7 @@ Installed (framework-managed, meant to be committed in the consumer repository):
 
 | Source | Destination |
 |---|---|
-| `agents/*.toml` | `.codex/agents/` |
+| `agents/*.yaml` | Generated `.codex/agents/*.toml` and `.pi/agents/*.md` |
 | `skills/*` | `.agents/skills/` |
 | `templates/`, `schemas/`, `scripts/`, `docs/`, `VERSION` | `.ai-framework/` |
 | - | `.ai-framework/managed-files.json` (version, source revision, schema version, path + SHA-256 + mode of each managed file) |
@@ -58,8 +59,9 @@ Preflight (nothing changes when any check fails):
   paths and installed pin;
 - obsolete managed files are removed only if unmodified; modified ones are reported.
 
-Missing managed files are restored. Project-owned files (`project.yaml`, `AGENTS.md`,
-`.codex/config.toml`, custom agents, custom skills, source code) are never written.
+Missing managed files are restored. Project-owned files include `project.yaml`,
+`AGENTS.md`, `.codex/config.toml`, Pi settings and MCP configuration, custom agents,
+custom skills and project source code.
 
 Apply: every change is journaled in `.ai-framework/.txn/` with backups; on any error all
 changes are rolled back and the manifest (written last) stays at the old version. If the
@@ -97,7 +99,8 @@ files that collide with new framework paths.
 Resolve open packages with the currently installed CLI and config. Use the
 current framework checkout to preview `./update.sh --version <previous-sha>
 --target <project> --dry-run`, then apply it. The current launcher retains its
-package checks for the 1.3.0 payload. In the target, restore only the matching
+package checks for older payloads and removes Pi definitions listed in the manifest
+when rolling back to a Codex-only pin. In the target, restore the matching
 project config with
 `git restore --source=<compatible-project-commit> -- .ai-framework/project.yaml`.
 Review and save any newer config edits before restoring it. Run the restored

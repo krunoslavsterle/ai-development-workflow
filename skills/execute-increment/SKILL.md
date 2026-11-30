@@ -7,17 +7,29 @@ description: Coordinate execution, integration, review, validation and acceptanc
 
 The main session orchestrates. Use `.ai-framework/scripts/aidf` as `aidf` from the coordinating checkout. Begin with `aidf resume <id>`. Start a prepared increment with `aidf package <id> start`, or resume a paused or unblocked increment with `aidf package <id> resume`. Use `aidf next <id> --all` to find eligible tasks and package actions.
 
+Dispatch independent ready tasks within the verified capacity. Additional slots help when the dependency graph exposes more ready work. For routine tracking, use the framework's next actions, concise native session status, and artifact references. Open only the relevant log or transcript excerpt when a discrepancy, failure, or decision needs investigation.
+
+Use `resume` after an interruption and follow its next action. Use `next --all` when you
+have more than one dispatch slot to fill. Use `info <id> <task>` for one task and
+`sync <id> list` for pending provider records. Keep transcripts, artifact bodies and logs
+out of routine progress output. Read only the cited section or failure excerpt when
+diagnosing a concrete discrepancy. Ask the documentation provider for selected fields
+or sections when supported, rather than loading complete documents or revision histories.
+
 ## Task attempts
 
 1. Reserve with `aidf task <id> <task> start` or `fix-start`. Provide `--runtime-limit` and `--open-sessions` from the runtime when available. Read the assigned branch, cwd, attempt, inputs, result path, and effective spawn profile. Dispatch only a new reservation with verified capacity and a runtime that can use the assigned cwd. A repeated reservation requires checking runtime session identity before dispatch.
-2. Give the approved brief to the worker. Confirm its actual cwd and profile and run `aidf session <id> --task <task> --attempt <n> --id <session> --cwd <cwd> --model <model> --reasoning <effort>`. To reuse an eligible idle session, confirm it can adopt the checkout, request `--reuse-session <session>` during reservation and register the confirmed cwd.
-3. Wait for the worker to commit and finish writing. Run the assigned checks using `aidf run-validation <id> <task> --attempt <n>` and step options where needed. Check the assigned result artifact and call `aidf task <id> <task> submit --attempt <n>`.
+2. Give the approved brief to the worker with a read-only startup handoff. Confirm the actual session ID, cwd and profile, then run `aidf session <id> --task <task> --attempt <n> --id <session> --cwd <cwd> --model <model> --reasoning <effort>`. Release the worker to write after registration succeeds. If the receipt is unavailable or mismatched, reconcile the reservation before allowing writes. To reuse a session, confirm it is idle and can adopt the assigned checkout, request `--reuse-session <session>` during reservation, and apply the same handoff.
+3. Wait for the worker to commit and finish writing. Use the recorded evidence for the submitted commit and run missing or stale assigned checks with `aidf run-validation <id> <task> --attempt <n>` and step options where needed. Check the assigned result artifact and call `aidf task <id> <task> submit --attempt <n>`.
 4. Integrate using `aidf task <id> <task> integrate --attempt <n>`. Its checkpoint authorizes dependent tasks. For a pending merge intent, `aidf resume <id>` reconciles the saved exact candidate.
 5. For interrupted or conflicted work, record `task … block --attempt <n> --reason … --next-action …`. Use `--writer-stopped` only after verifying the runtime writer stopped or never spawned. Unblock the old attempt and reserve a fresh attempt on the current integration base. Preserve its previous refs and local changes. A paused package retains all attempts.
 
-## Candidate gates
+When a decision changes an approved contract, hold affected work and route the decision reference to the planner. Resume or dispatch affected tasks after the approved change is reflected in the local package and the prepared revision is refreshed. Continue genuinely independent work when its approved inputs still apply. See [plan revisions](../../../.ai-framework/docs/PLANNING.md#plan-revisions).
 
-- Run `aidf run-validation <id> --integration --candidate <commit>` with the required steps.
-- Open review using `aidf integration <id> start`. Bind the independent session with `aidf session <id> --role integration-reviewer --review-id <review> --id <session>`. Record the candidate verdict via `aidf integration <id> pass` or `fail` after verifying the artifact. Route blocking findings to their owning tasks and use their fix attempts.
-- For required acceptance, run `aidf package <id> await-acceptance`, present the candidate and manual checks, then record the user's decision with `aidf package <id> accept --ref <reference>`.
-- Follow `close-increment` for synchronization, retention and cleanup.
+## Final candidate
+
+1. Once all tasks are integrated, open **one** full independent code review with `aidf integration <id> start` and register its reviewer. Start the configured integration checks in parallel when they preserve the tracked checkout throughout and the runtime supports it. The manifest profile is the executable checklist. Keep the candidate frozen until the verdict is recorded.
+2. Collect the reviewer's findings together. For missing evidence, keep the same review open, run only the missing configured steps, and record its verdict when ready. A retry of an interrupted check uses the same candidate and does not reopen a task.
+3. For code or procedure blockers, record `aidf integration <id> fail` and assign the findings to their owners in one repair round. After fixes, use `aidf next <id>` to verify findings and run remaining integration checks. Run `aidf finding <id> <finding> green` when the passing worker evidence does not cover the integrated tree. Use `run-validation <id> --integration --candidate <commit>` for missing or affected steps. Passing compatible evidence is reused. Accept the candidate after all blockers have verified resolutions and the configured checks pass. The original code review remains the review of record.
+4. If a worker cannot reproduce or fix a finding, send one bundled consultation per task to the original reviewer. Record it with `aidf finding <id> <finding> consult --session <original-reviewer> --reference <request>`. If the reviewer withdraws a finding, record `withdraw` with that session and the actual reply reference. If the task is still blocked after consultation, bring one concrete decision to the user. An additional fix assignment needs `fix-start --reason <user-decision-reference>`.
+5. Use `aidf package <id> await-acceptance` and `aidf package <id> accept --ref <reference>` when required, then follow `close-increment`.

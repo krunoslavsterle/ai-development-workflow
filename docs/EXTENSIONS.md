@@ -5,9 +5,10 @@ Extensions are project-owned and never touched by updates.
 
 ## Registering an agent
 
-1. Create the Codex agent file `.codex/agents/<name>.toml` (fields `name`, `description`,
-   `developer_instructions`; optionally `model`/`model_reasoning_effort` to lock a model).
-   Its name must not collide with framework agents.
+1. Create a project-owned definition for the harness you use. Codex reads
+   `.codex/agents/<name>.toml` with `name`, `description` and `developer_instructions`.
+   Pi with `pi-subagents` reads `.pi/agents/<name>.md` with YAML frontmatter and a
+   Markdown role prompt. Choose a name distinct from the managed roles.
 2. Optional skill: `.agents/skills/<skill>/SKILL.md` with `name` and `description`.
 3. Register it in `.ai-framework/project.yaml`:
 
@@ -30,8 +31,8 @@ agents:
       role: specialist                 # assignable like a worker
 ```
 
-4. `aidf config validate` (and `aidf doctor`) checks names, roles, profiles and that the
-   agent and skill files exist.
+4. `aidf config validate` and `aidf doctor` check configuration and report missing
+   native agent or skill files. Confirm discovery in the harness you use.
 
 ## Using extensions
 

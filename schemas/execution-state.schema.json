@@ -88,6 +88,8 @@
         "review_required": {"type": "boolean"},
         "reviews": {"type": "array", "items": {"$ref": "#/$defs/review"}},
         "outstanding_findings": {"type": "array", "items": {"type": "string"}},
+        "finding_proofs": {"type": "object", "additionalProperties": {"type": "object"}},
+        "finding_consultations": {"type": "object", "additionalProperties": {"type": "object"}},
         "evidence": {"type": "array", "items": {"$ref": "#/$defs/evidence"}}
       }
     },

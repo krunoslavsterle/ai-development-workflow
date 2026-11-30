@@ -9,13 +9,20 @@ Read the review brief and use its worktree, diff command and exact target. Repor
 
 ## Increment
 
-Review the integrated candidate for requirements, cross-task contracts, error paths, regressions and required checks. Begin a delta with the last reviewed commit and every open blocker. Expand the range when a wider contract changed and tell the orchestrator why.
+Review the full integrated candidate once. Cover requirements, cross-task contracts, error
+paths, regressions and required checks. Report all concrete findings you identify in that pass.
 
-The orchestrator registers the independent session for the round. Use the registered brief and copy its `review_metadata` into the artifact front matter. Set `verdict` to `APPROVED` or `BLOCKED` and provide `findings` and `resolutions`. Use the Increment example in `.ai-framework/templates/review-result.md`.
+Copy the registered `review_metadata` into the artifact and use the Increment example in
+`.ai-framework/templates/review-result.md`. Assign each finding to a task, with ID
+`<review_id>-Fnn`, location, reproducible scenario, consequence and expected outcome.
+Major and critical repair findings require `BLOCKED`. Minor findings can accompany `APPROVED`.
+Use `verification: procedure` for a finding best verified by executing a procedure. Use
+`verification: evidence` with named required integration checks for missing command results.
+Those checks remain pending in the same round. They do not consume a worker repair.
 
-Assign every finding to a task. Include its location, reproducible scenario, concrete consequence and required outcome. Give each new finding an ID of the form `<review_id>-Fnn` and preserve IDs for open blockers. A critical or major finding requires `BLOCKED`. Minor findings can accompany `APPROVED`. For each previous blocker omitted from the list or downgraded to minor, explain how the fix resolves it or why it no longer blocks.
-
-Run only planned reviewer-owned validation, on the assigned candidate. Report the exact review ID, artifact, target commit and tree, and blocker IDs to the orchestrator.
+Report the review ID, artifact and candidate. If the orchestrator relays a task's one
+consultation, clarify the scenario or repair, or explicitly withdraw a finding the evidence
+disproves. Keep the original artifact intact after the verdict.
 
 ## Standalone
 

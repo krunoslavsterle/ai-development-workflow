@@ -101,7 +101,7 @@ class ReviewArtifactTests(InstalledCliTestCase):
         self.assertEqual(passed["review"], review["review_id"])
 
 
-    def test_candidate_review_routes_owners_and_verifies_the_fix_delta(self):
+    def test_candidate_review_routes_owners_and_forbids_another_review(self):
         ctx, execution_id, pkg, checkout = candidate_fixture(self)
         opened = review.integration_review(ctx, execution_id, "start", {})
         self.assertEqual(opened["base_commit"], self.base_commit)
@@ -143,18 +143,8 @@ class ReviewArtifactTests(InstalledCliTestCase):
                 task.update(phase="integrated", current_attempt=2, integration_commit=integration_commit,
                             integration_tree=tree)
             state["integration"].update(commit=integration_commit, tree=tree)
-        delta = review.integration_review(ctx, execution_id, "start", {})
-        self.assertEqual((delta["review_type"], delta["base_commit"]), ("delta", before))
-        self.assertEqual(git(self, checkout, "diff", "--name-only", before, delta["target_commit"]).splitlines(),
-                         ["src/a.txt", "src/b.txt"])
-        for _, _, commit in workers.values():
-            git(self, checkout, "merge-base", "--is-ancestor", commit, delta["target_commit"])
-        delta = bind(ctx, execution_id, delta, "independent-reviewer")
-        write_candidate_artifact(delta)
-        with self.assertRaisesRegex(AidfError, "explain every"):
-            review.integration_review(ctx, execution_id, "pass", {})
-        write_candidate_artifact(delta, resolutions={finding["id"]: "Reproduced with both fixed outputs preserved"
-                                                    for finding in blockers})
-        approved = review.integration_review(ctx, execution_id, "pass", {})
-        self.assertEqual(approved["verdict"], "APPROVED")
-        self.assertFalse(load_state(pkg)["integration"]["outstanding_findings"])
+        with self.assertRaisesRegex(AidfError, "single integration review"):
+            review.integration_review(ctx, execution_id, "start", {})
+        state = load_state(pkg)
+        self.assertEqual(len(state["integration"]["reviews"]), 1)
+        self.assertIn("lack verified resolution", packages.integration_review_issue(state, integration_commit))

@@ -4,6 +4,16 @@ The framework assumes no technology. Projects define build/test/validation proce
 their order in `project.yaml` (`CONFIGURATION.md`); the framework runs them and keeps the
 evidence.
 
+## Writing tests
+
+Skip new end-to-end tests by default. Projects can enable them with
+`workflow.write_e2e_tests: true` in `.ai-framework/project.yaml`. Add integration tests
+only when the behavior genuinely requires a real process, database, or other integration
+boundary. Prefer an existing test if it already covers the outcome. Unit-test behavior
+through the owning parent method or public entry point. Give a helper its own test only
+for a distinct contract the parent cannot exercise. The policy governs test authoring.
+Existing end-to-end suites still run when the plan assigns them.
+
 ## Running
 
 ```bash
@@ -100,10 +110,20 @@ to `retention.keep_logs` are retained before the package is removed.
 
 Ordering is project policy, not a framework rule.
 
-- Unity-style: worker compilation check (`worker`) -> independent review -> EditMode tests
-  (`orchestrator`) -> player build (`closeout`) -> manual visual check (`manual`).
-- Backend-style: build and unit tests (`worker`) -> independent review -> integration tests
-  (integration profile).
+Assign the smallest task checks that demonstrate the task's acceptance criteria.
+Put the complete executable final checklist in the selected integration profile. Reference
+those step names in the plan and list manual acceptance separately. The orchestrator can
+start the single code review while final checks run.
+
+Task proofs remain tied to the assigned attempt and commit. Integration runs without
+`--step` reuse the latest compatible recorded result in the current plan revision.
+A normal step can reuse evidence on an identical Git tree. For selective reuse across
+changed trees, declare `inputs` as repository-relative Git pathspecs for **all** tracked inputs
+including scripts, configuration, locks and source dependencies. With no `inputs`, a
+changed tree requires a fresh run. Use `exact_commit: true` where the check depends on
+the actual revision identity or another commit-dependent input. Explicit `--step` forces
+that step to run. The latest compatible failure blocks the gate until corrected.
+Store the original source identity and log of reused evidence.
 
 Increment validation serializes runs in the same checkout and allows separate worktrees
 to validate concurrently. For a procedure that uses a shared physical resource, configure its

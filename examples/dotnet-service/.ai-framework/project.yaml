@@ -45,6 +45,7 @@ execution:
 retention:
   evidence_dir: docs/development/evidence/   # committed evidence summaries
   keep_logs: failed
+  generated_worktree_paths: [TestResults]
 
 models:
   default_worker: worker-strong

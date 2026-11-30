@@ -489,7 +489,7 @@ def collect(ctx: Ctx, pkg: Path, state: dict, since: str | None = None, *, closi
         if _acceptance_matches(state):
             accepted = _timestamp(acceptance.get("at"))
             boundary = "user_acceptance" if accepted is not None else None
-    elif closing or state["status"] == "completed":
+    elif (closing or state["status"] == "completed") and not (state.get("closeout") or {}).get("override"):
         closeout = state.get("closeout") or {}
         accepted = _timestamp(closeout.get("metrics_collected_at") or closeout.get("at")) or end
         boundary = "technical_closeout"

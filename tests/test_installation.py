@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import stat
 import tempfile
+import tomllib
 from unittest.mock import patch
 
 import yaml
@@ -18,6 +19,7 @@ from cli_fixture import (
 MANIFEST = ".ai-framework/managed-files.json"
 CONFIG = ".ai-framework/project.yaml"
 V1_RELEASE = "b8067e9f770e8183a6d247db5d4747b352fe71a8"
+CODEX_ONLY_RELEASE = "46f9adafe647c027045156455726cf940baaacc9"
 PONYTAIL = ".agents/skills/ponytail/"
 
 
@@ -37,6 +39,15 @@ class InstallationTests(InstalledCliTestCase):
         cls.base_version = (cls.framework / "VERSION").read_text().strip()
         (cls.framework / "docs/fixture-release.md").write_text("Second revision\n", encoding="utf-8")
         (cls.framework / "VERSION").write_text("1.0.1\n", encoding="utf-8")
+        planner = cls.framework / "agents/planner.yaml"
+        updated = yaml.safe_load(planner.read_text(encoding="utf-8"))
+        updated.update(
+            model="fixture-model", reasoning="high",
+            description='Plans: "increment" or standalone → draft\nUses the team\'s brief.',
+            instructions='Read "the brief", then C:\\draft.\n\n---\n\tReturn the plan → ✓.\n',
+        )
+        updated["skills"].append("review-task")
+        planner.write_text(yaml.safe_dump(updated, allow_unicode=True), encoding="utf-8")
         cls.update_revision = commit_repository(cls.framework, cls.git_env, "Second fixture release")
 
     def install_command(self, script, revision, *options, target=None, expected=0):
@@ -63,6 +74,44 @@ class InstallationTests(InstalledCliTestCase):
             ref: (self.project / ref).read_bytes() for ref in json.loads(manifest)["files"]
         }}
 
+    def assert_native_agents(self, revision):
+        expected_skills = {
+            "planner": ["plan-increment", "ponytail"],
+            "reviewer": ["review-task"],
+            "worker-strong": ["implement-task", "ponytail"],
+            "worker-weak": ["implement-task", "ponytail"],
+        }
+        if revision == self.update_revision:
+            expected_skills["planner"].append("review-task")
+        all_skills = sorted(path.parent.name for path in (self.project / ".agents/skills").glob("*/SKILL.md")
+                            if path.parent.name != "custom")
+        for role, skills in expected_skills.items():
+            with self.subTest(role=role):
+                source = run(self.framework, self.env, "git", "show", f"{revision}:agents/{role}.yaml")
+                self.assertEqual(source.returncode, 0, diagnostics(source))
+                agent = yaml.safe_load(source.stdout)
+                codex = tomllib.loads((self.project / f".codex/agents/{role}.toml").read_text(encoding="utf-8"))
+                pi = (self.project / f".pi/agents/{role}.md").read_text(encoding="utf-8")
+                opening, frontmatter, instructions = pi.split("---\n", 2)
+                self.assertEqual(opening, "")
+                config = yaml.safe_load(frontmatter)
+                for field in ("name", "description", "model"):
+                    self.assertEqual(codex.get(field), agent.get(field))
+                    self.assertEqual(config.get(field), agent.get(field))
+                self.assertEqual(codex.get("model_reasoning_effort"), agent.get("reasoning"))
+                self.assertEqual(config.get("thinking"), agent.get("reasoning"))
+                self.assertEqual(codex["developer_instructions"], agent["instructions"])
+                # The Markdown body may contain its own YAML delimiters.
+                self.assertEqual(instructions, "\n" + agent["instructions"])
+                self.assertEqual(config["skills"].split(", "), skills)
+                self.assertIs(config["inheritProjectContext"], True)
+                self.assertIs(config["inheritSkills"], False)
+                self.assertEqual(codex["skills"]["config"], [
+                    {"name": skill, "enabled": False} for skill in all_skills if skill not in skills
+                ])
+                for skill in skills:
+                    self.assertTrue((self.project / f".agents/skills/{skill}/SKILL.md").is_file())
+
     def test_dry_run_leaves_empty_target_untouched(self):
         target = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="aidf-install-preview-")))
         preview = self.install_command("install.sh", self.revision, "--dry-run", target=target)
@@ -71,12 +120,17 @@ class InstallationTests(InstalledCliTestCase):
 
     def test_update_and_rollback_preserve_project_files_and_match_hashes(self):
         before = self.assert_managed_manifest(self.revision, self.base_version)
+        self.assert_native_agents(self.revision)
+        self.assertIn("up to date: nothing to do", self.install_command("install.sh", self.revision))
         managed_contents = self.installed_files()
         owned = {
             ".ai-framework/project.yaml": (self.project / ".ai-framework/project.yaml").read_text(),
             ".codex/config.toml": "# Project settings\n",
             "AGENTS.md": "# Project rules\n",
             ".codex/agents/custom.toml": 'name = "custom"\n',
+            ".pi/agents/custom.md": "---\nname: custom\ndescription: Project agent\n---\n",
+            ".pi/settings.json": '{"subagents": {"defaultModel": "project-only"}}\n',
+            ".pi/mcp.json": '{"mcpServers": {}}\n',
             ".agents/skills/custom/SKILL.md": "# Project skill\n",
         }
         for ref, contents in owned.items():
@@ -84,18 +138,55 @@ class InstallationTests(InstalledCliTestCase):
             self.write_artifact(ref, contents)
         preview = self.install_command("update.sh", self.update_revision, "--dry-run")
         self.assertIn("dry-run", preview)
+        self.assertIn("update    .codex/agents/planner.toml", preview)
+        self.assertIn("update    .pi/agents/planner.md", preview)
         self.assertEqual(self.installed_files(), managed_contents)
         self.assertFalse((self.project / ".ai-framework/docs/fixture-release.md").exists())
 
+        # The Pi and Codex replacements have both been applied when the manifest write fails.
+        self.env["AIDF_INSTALL_FAIL_AFTER"] = "4"
+        failed = self.install_command("update.sh", self.update_revision, expected=1)
+        self.assertIn("all changes were rolled back", failed)
+        self.assertEqual(self.installed_files(), managed_contents)
+        del self.env["AIDF_INSTALL_FAIL_AFTER"]
         self.install_command("update.sh", self.update_revision)
+        self.assert_native_agents(self.update_revision)
         updated = self.assert_managed_manifest(self.update_revision, "1.0.1")
         self.assertIn(".ai-framework/docs/fixture-release.md", updated["files"])
+        self.assertIn("up to date: nothing to do", self.install_command("update.sh", self.update_revision))
         self.install_command("update.sh", self.revision)
         self.assertEqual(self.assert_managed_manifest(self.revision, self.base_version), before)
         self.assertEqual(self.installed_files(), managed_contents)
         self.assertFalse((self.project / ".ai-framework/docs/fixture-release.md").exists())
         for ref, contents in owned.items():
             self.assertEqual((self.project / ref).read_text(), contents)
+
+    def test_upgrade_from_codex_only_preserves_ownership_and_can_roll_back(self):
+        checked(self.framework, self.env, "git", "fetch", "--quiet", "--no-tags",
+                str(SOURCE_ROOT), CODEX_ONLY_RELEASE)
+        with tempfile.TemporaryDirectory(prefix="aidf-codex-only-") as target:
+            self.project = Path(target)
+            self.install_command("install.sh", CODEX_ONLY_RELEASE)
+            original = project_snapshot(self.project)
+            collision = self.project / ".pi/agents/planner.md"
+            collision.parent.mkdir(parents=True)
+            collision.write_text("# Project-owned agent\n", encoding="utf-8")
+            before = project_snapshot(self.project)
+            output = self.install_command("update.sh", self.revision, expected=1)
+            self.assertIn(".pi/agents/planner.md: exists but is not framework-managed", output)
+            self.assertEqual(project_snapshot(self.project), before)
+            collision.unlink()
+            self.install_command("update.sh", self.revision)
+            self.assert_native_agents(self.revision)
+            saved = collision.read_bytes()
+            collision.write_bytes(saved + b"Project-local edit\n")
+            before = project_snapshot(self.project)
+            output = self.install_command("update.sh", CODEX_ONLY_RELEASE, expected=1)
+            self.assertIn(".pi/agents/planner.md: obsolete managed file was modified locally", output)
+            self.assertEqual(project_snapshot(self.project), before)
+            collision.write_bytes(saved)
+            self.install_command("update.sh", CODEX_ONLY_RELEASE)
+            self.assertEqual(project_snapshot(self.project), original)
 
     def test_modified_managed_file_refuses_update_without_partial_writes(self):
         self.write_artifact(".ai-framework/docs/HELPER.md", "Project-local edit\n")
