@@ -90,6 +90,7 @@
         "outstanding_findings": {"type": "array", "items": {"type": "string"}},
         "finding_proofs": {"type": "object", "additionalProperties": {"type": "object"}},
         "finding_consultations": {"type": "object", "additionalProperties": {"type": "object"}},
+        "repair_amendments": {"type": "object", "additionalProperties": {"type": "object"}},
         "evidence": {"type": "array", "items": {"$ref": "#/$defs/evidence"}}
       }
     },

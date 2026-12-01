@@ -28,7 +28,7 @@ owning parent method or public entry point and let it cover the helpers it calls
 separate helper test only for a distinct contract the parent cannot exercise. Reuse
 existing coverage. Run existing checks assigned by the plan.
 
-For a final Increment review finding, first commit the regression test alone and use
+For a final Increment review finding without an approved `repair` in the brief, first commit the regression test alone and use
 `aidf finding <exec> <finding> red --attempt <n> --command '<targeted test command>' --expect '<specific failing test/assertion text>'`.
 Use an existing failing test when it reproduces the issue on the unmodified implementation
 and record the red run on the committed attempt before applying the fix.
@@ -54,3 +54,7 @@ result_ref: <result_ref>
 ```
 
 Use `blocked` with a brief `blockers` list for a missing requirement, unavailable tool or unresolved issue.
+
+If the brief contains `repair`, implement its approved responsibility and scope. The first
+part records the red test. Each part verifies its assigned checks. The orchestrator runs the
+shared green command after every part has integrated.

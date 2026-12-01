@@ -280,10 +280,12 @@ def _plan_inputs(ctx: Ctx, pkg: Path, mode: str, manifest: dict) -> tuple[dict, 
 
 
 def _changed_tasks(state: dict, specs: dict, contracts: dict) -> set[str]:
+    from .repairs import added_repair_tasks
+    repair_tasks = added_repair_tasks(state)
     return {task_id for task_id, task in state["tasks"].items()
-            if task.get("spec_sha256") != specs.get(task_id)
+            if task_id not in repair_tasks and (task.get("spec_sha256") != specs.get(task_id)
             or task.get("plan_contract_sha256") != contracts.get(task_id)
-            or task_id not in contracts}.union(contracts.keys() - state["tasks"].keys())
+            or task_id not in contracts)}.union(contracts.keys() - state["tasks"].keys())
 
 
 def plan_issues(ctx: Ctx, pkg: Path, mode: str, manifest: dict, state: dict) -> list[str]:
@@ -310,6 +312,9 @@ def load_prepared_plan(ctx: Ctx, pkg: Path, mode: str, state: dict) -> dict:
     issues = errors or plan_issues(ctx, pkg, mode, manifest, state)
     if issues:
         raise AidfError("prepared plan does not match execution inputs", issues=issues)
+    if mode == "increment":
+        from .repairs import apply_amendments
+        apply_amendments(pkg, manifest, state)
     return manifest
 
 
@@ -911,7 +916,8 @@ def pending_sync_ids(state: dict) -> list[str]:
 
 
 def attempt_evidence_issues(ctx: Ctx, task: dict, route: dict, attempt: dict, commit: str, tree: str) -> list[str]:
-    steps = [step for step in task_gate_steps(ctx.cfg, task) if step["name"] in route["checks"]]
+    checks = attempt.get("repair_checks", route.get("original_checks", route["checks"]))
+    steps = [step for step in task_gate_steps(ctx.cfg, task) if step["name"] in checks]
     if not steps:
         return []
     if not commit or not tree:
@@ -1259,7 +1265,8 @@ def retain_evidence(ctx: Ctx, pkg: Path, state: dict, evidence_dir: Path, status
             for directory, _, filenames in os.walk(sidecars, followlinks=False):
                 attachments.extend(str(path.relative_to(pkg)) for name in sorted(filenames)
                                    if (path := Path(directory) / name).is_file() and not path.is_symlink())
-        for ref in dict.fromkeys([*results, *reviews, *attachments]):
+        amendments = [item["ref"] for item in state["integration"].get("repair_amendments", {}).values()]
+        for ref in dict.fromkeys([*results, *reviews, *attachments, *amendments]):
             if ref and (src := safe_join(pkg, ref)).is_file():
                 dest = safe_join(evidence_dir / execution_id, ref)
                 dest.parent.mkdir(parents=True, exist_ok=True)

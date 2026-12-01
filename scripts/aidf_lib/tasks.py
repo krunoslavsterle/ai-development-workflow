@@ -505,6 +505,8 @@ def _handed_off_inputs(ctx: Ctx, pkg: Path, root: Path, state: dict, task_id: st
 def _reserve_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: dict, manifest: dict,
                        event: str, opts: dict) -> dict:
     task = observed["tasks"][task_id]
+    from .repairs import repair_for_task
+    repair_id, repair = repair_for_task(observed, task_id)
     check_package_running(observed, event)
     spawn = spawn_parameters(ctx, task["worker"], task["reasoning"])
     if task["phase"] == "reserved":
@@ -515,8 +517,9 @@ def _reserve_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: di
         waiting = _deps_status(observed, task_id, manifest["_resolved"])
         if waiting:
             raise AidfError(f"task {task_id} is waiting for integrated dependencies", waiting_for=waiting)
-        review_fix = task["phase"] == "fix-needed" and bool(task["outstanding_findings"])
+        review_fix = bool(repair_id) or (task["phase"] == "fix-needed" and bool(task["outstanding_findings"]))
         if review_fix and any(set(a["finding_ids"]) & set(task["outstanding_findings"])
+                              and (not repair_id or a.get("repair_id") == repair_id)
                               for a in task["attempt_history"]) and not (opts.get("reason") or "").strip():
             raise AidfError("a final review fix was already assigned; --reason must reference the user's decision to retry")
         if not review_fix and task["phase"] == "fix-needed" and task["attempts"]["fix"] >= task["attempts"]["max_fix"]:
@@ -552,15 +555,18 @@ def _reserve_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: di
             "branch": f"aidf/{observed['execution_id']}/{task_id}/{number}",
             "worktree": str(_attempt_path(pkg, task_id, number)), "session_id": None,
             "worker_commit": None, "result_ref": result_ref, "evidence_refs": [], "phase": "reserved",
-            "reserved_at": now_iso(precise=True), "finding_ids": list(task["outstanding_findings"]),
+            "reserved_at": now_iso(precise=True),
+            "finding_ids": [repair_id] if repair_id else list(task["outstanding_findings"]),
             "spawn": spawn, "reuse_session": reuse, "worker": task["worker"],
             "workstream": task["workstream"], "context_identities": rt["context_identities"],
         }
+        if repair_id:
+            attempt.update(repair_id=repair_id, repair_checks=list(rt["checks"]))
         with mutate(pkg) as state:
             require_state_revision(state, observed)
             task = state["tasks"][task_id]
             counter = "fix" if task["phase"] == "fix-needed" else "implementation"
-            if review_fix:
+            if review_fix and counter == "fix":
                 task["attempts"]["max_fix"] = max(task["attempts"]["max_fix"], task["attempts"]["fix"] + 1)
             task["attempts"][counter] += 1
             task["attempt_history"].append(attempt)
@@ -594,6 +600,11 @@ def _reserve_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: di
                 "reviewer_session": review.get("reviewer_session"),
                 "findings": [f for f in review.get("findings", []) if f["id"] in attempt["finding_ids"]],
             }
+    if repair:
+        review_context["repair"] = {"finding_id": repair_id, "spec": str(safe_join(pkg, repair["ref"])),
+                                    "responsibility": repair["tasks"][task_id]["responsibility"],
+                                    "decision": repair["decision"], "approval_ref": repair["approval_ref"],
+                                    "reproduction_task": repair["order"][0]}
     return {
         "task": task_id, "phase": "reserved", "attempt": number, "attempt_id": number,
         "plan_revision": observed["plan_revision"], "base_commit": attempt["base_commit"],
@@ -661,6 +672,8 @@ def _submit_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: dic
                         result_ref=str(result), expected=identity)
     result_sha = sha256_file(result)
     changed = _attempt_diff(root, attempt["base_commit"], head, rt)
+    if attempt.get("repair_id") and not changed:
+        raise AidfError("an approved repair part requires a committed change")
     tree = gitops.git(root, "rev-parse", f"{head}^{{tree}}").strip()
     task = observed["tasks"][task_id]
     evidence = [entry for entry in task["evidence"] if entry.get("attempt_id") == attempt["attempt_id"]

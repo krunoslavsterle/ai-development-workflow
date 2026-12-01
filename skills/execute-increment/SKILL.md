@@ -33,3 +33,10 @@ When a decision changes an approved contract, hold affected work and route the d
 3. For code or procedure blockers, record `aidf integration <id> fail` and assign the findings to their owners in one repair round. After fixes, use `aidf next <id>` to verify findings and run remaining integration checks. Run `aidf finding <id> <finding> green` when the passing worker evidence does not cover the integrated tree. Use `run-validation <id> --integration --candidate <commit>` for missing or affected steps. Passing compatible evidence is reused. Accept the candidate after all blockers have verified resolutions and the configured checks pass. The original code review remains the review of record.
 4. If a worker cannot reproduce or fix a finding, send one bundled consultation per task to the original reviewer. Record it with `aidf finding <id> <finding> consult --session <original-reviewer> --reference <request>`. If the reviewer withdraws a finding, record `withdraw` with that session and the actual reply reference. If the task is still blocked after consultation, bring one concrete decision to the user. An additional fix assignment needs `fix-start --reason <user-decision-reference>`.
 5. Use `aidf package <id> await-acceptance` and `aidf package <id> accept --ref <reference>` when required, then follow `close-increment`.
+
+When a blocker crosses task scopes, ask once for the specific product decision and the
+repair scope. Apply the approved package-relative YAML with `aidf finding <id> <finding>
+amend --spec <path> --approval-ref <approval>`. Dispatch its ordered parts and verify the
+combined candidate using the same finding. Keep the approved plan revision and review
+unchanged. Explicitly carry forward a prior proof only when the approved repair does not
+affect it. See [approved repair scope](../../../.ai-framework/docs/HELPER.md#approved-repair-scope).

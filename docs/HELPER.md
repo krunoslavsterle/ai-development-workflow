@@ -79,6 +79,50 @@ applicable evidence and any required acceptance of the integrated candidate, plu
 
 For an interrupted Increment review, confirm any bound reviewer has stopped. Run `integration <exec> reconcile --review-id REVIEW --reviewer-stopped --reason REASON` with `--session ID` when the round has a bound reviewer. Then start a new round for the current candidate.
 
+### Approved repair scope
+
+After a final review is recorded, an open blocker can have a user-approved repair
+specification without changing the prepared plan or starting another review:
+
+```bash
+aidf finding INC-007 IR01-F01 amend   --spec execution/scratch/IR01-F01.yaml --approval-ref "<user approval>"
+```
+
+The spec path is relative to the increment package. Example:
+
+```yaml
+decision: "Expose bounded relationship pages and use them in the client."
+tasks:
+  - id: T04
+    responsibility: "Write the shared regression and implement the bounded read."
+    scope: ["src/reads/", "tests/relationship-regression/"]
+    checks: [test]
+  - id: T05
+    responsibility: "Expose the approved public response."
+    scope: ["src/api/"]
+  - id: R01
+    like: T05
+    responsibility: "Consume the response from the web client."
+    scope: ["src/web/"]
+regression_scope: ["tests/relationship-regression/"]
+preserve_findings: ["IR01-F02"]
+```
+
+Tasks execute in order. Include the original finding owner. An existing task borrows
+its own worker and validation profile. A new task ID uses the profile and context of
+the existing task named in `like`. Omit `checks` to use the template's assigned checks.
+The amendment replaces write scope for its listed attempts only. Approval may explicitly
+carry forward other passing findings already present in the repair base. Omit a finding
+if the repair could affect its proof. Intervening integrations outside the amendment
+invalidate that carry-forward.
+
+The first task records the shared red test before its repair. Only paths in
+`regression_scope` may change before that red run. Omit it to use an existing
+regression on the unchanged repair base. Each task must pass its assigned checks. After all parts integrate, run `aidf finding INC-007 IR01-F01 green`
+on the combined candidate. For a procedure finding, supply `verification_command`
+in the approved YAML instead of recording a red test. A blocked or paused increment
+can record the amendment and then resume normally.
+
 An explicit user decision can close an unfinished Increment with:
 
 ```bash
