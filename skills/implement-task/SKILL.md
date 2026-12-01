@@ -5,6 +5,8 @@ description: Implement a task or fix a review finding from an AIDF brief.
 
 # Implement task
 
+**Lean takes precedence over the per-task handoff and validation instructions below.** After your initial registration implement the entire approved increment in one continuous session. For each ordinary task commit its changes, record the result, and submit the checkpoint yourself. Use the coordinating helper with `--root <coordinating-checkout>` from your assigned working directory; use `next` and `task <id> <next-task> start --reuse-session <your-registered-id>` to continue immediately. Do not wait for the orchestrator, run a test suite per task, or claim deferred checks passed. Run the combined checks on the final candidate; preserve independent review, acceptance and finding-specific repair proofs.
+
 Use bound `aidf run-validation` from the coordinating checkout for Increment checks so
 the results go to the canonical package. Write supplemental result attachments under
 the assigned result's sibling `<attempt>-logs/` directory. Put temporary commands and

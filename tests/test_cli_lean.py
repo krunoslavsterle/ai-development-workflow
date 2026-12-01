@@ -51,7 +51,6 @@ class LeanTests(IncrementFixture, InstalledCliTestCase):
         return self.aidf("task", execution, brief["task"], event, "--attempt", str(brief["attempt"]), *args, **kwargs)[1]
 
     def submit(self, execution, brief):
-        self.aidf("run-validation", execution, brief["task"], "--attempt", str(brief["attempt"]))
         return self.task(execution, brief, "submit")
 
     def test_existing_increment_checkout_is_assigned_without_a_second_branch(self):
@@ -63,6 +62,9 @@ class LeanTests(IncrementFixture, InstalledCliTestCase):
         self.bind_worker(execution, first, 'original-session')
         self.worker_commit(first, 'app.txt')
         self.submit(execution, first)
+        second = self.reserve(execution, 'T02', '--reuse-session', 'original-session')
+        self.assertEqual(second['phase'], 'running')
+        self.assertEqual(self.read_state(package)['lean']['worker']['session_id'], 'original-session')
 
     def test_first_registration_rejects_moved_head(self):
         execution, package = self.package()

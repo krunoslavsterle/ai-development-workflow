@@ -421,7 +421,16 @@ def task_event(ctx: Ctx, execution_id: str, task_ids: list[str], event: str, opt
     if opts.get("cancel_intent") and (mode != "increment" or event != "block"):
         raise AidfError("--cancel-intent is only available when blocking an increment attempt")
     if mode == "increment":
-        return _increment_task_event(ctx, pkg, execution_id, task_ids, event, opts)
+        brief = _increment_task_event(ctx, pkg, execution_id, task_ids, event, opts)
+        # A continuing native writer can claim its next checkpoint itself. The
+        # first handoff and recovery still require a real registration receipt.
+        if event == 'start' and opts.get('reuse_session') and brief.get('reuse_session') == opts['reuse_session']:
+            worker = (load_state(pkg).get('lean') or {}).get('worker') or {}
+            if worker.get('session_id') == opts['reuse_session'] and Path.cwd().resolve() == Path(brief['cwd']):
+                _bind_increment_worker(ctx, pkg, execution_id, brief['task'], worker['session_id'],
+                                       worker['model'], worker['reasoning'], brief['attempt'], brief['cwd'])
+                brief['phase'] = 'running'
+        return brief
     if event == "integrate":
         raise AidfError("standalone tasks use complete after review and validation")
     needs_writer = event in ("start", "submit", "resubmit", "fix-start", "complete", "review-start", "reopen")

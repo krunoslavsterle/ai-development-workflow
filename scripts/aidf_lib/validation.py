@@ -483,6 +483,10 @@ def _validate_bound(ctx: Ctx, pkg: Path, task_id: str | None, *, profile: str | 
     elif not task_id or attempt is None or candidate is not None:
         raise AidfError("increment task validation requires a task and --attempt")
     state = load_state(pkg)
+    if state.get('lean') and not integration:
+        active = _active_attempt(state, task_id, attempt)
+        if not active.get('finding_ids') and 'repair_checks' not in active:
+            raise AidfError('ordinary Lean tasks are checkpoints; run validation on the final integration candidate')
     profile_name, selected = _bound_plan(ctx, pkg, state, task_id)
     if profile is not None and profile != profile_name:
         raise AidfError(f"validation must use its assigned validation profile '{profile_name}'")
@@ -495,7 +499,8 @@ def _validate_bound(ctx: Ctx, pkg: Path, task_id: str | None, *, profile: str | 
     target_for = (lambda refreshed, current: integration_target(refreshed, pkg, current, candidate)) if integration else (
         lambda refreshed, current: _task_target(refreshed, current, task_id, attempt))
     target = target_for(ctx, state)
-    resources = {step["name"]: _physical_resource(ctx, profile_name, step["name"]) for step in selected}
+    resources = {step["name"]: _physical_resource(ctx, step.get('_source_profile', profile_name),
+                                                   step.get('_source_step', step['name'])) for step in selected}
     label = task_id or "integration"
     with bound_validation_guard(pkg, target.checkout):
         current = load_state(pkg)
@@ -558,7 +563,8 @@ def _save_bound(ctx: Ctx, pkg: Path, target: ValidationTarget, target_for, profi
         current_by_name = {step["name"]: validation_step_sha(step) for step in current_steps}
         stale = (target_for(fresh, checked_state) != target or target_profile != profile
                  or any(current_by_name.get(step["name"]) != validation_step_sha(step) for step in steps)
-                 or any(_physical_resource(fresh, profile, name) != resource for name, resource in resources.items()))
+                 or any(_physical_resource(fresh, step.get('_source_profile', profile), step.get('_source_step', step['name']))
+                        != resources[step['name']] for step in steps))
     except AidfError:
         stale = True
     with mutate(pkg) as state:

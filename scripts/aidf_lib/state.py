@@ -498,12 +498,30 @@ def task_gate_steps(cfg: dict, task: dict) -> list[dict]:
 def package_gate_steps(cfg: dict, state: dict, manifest: dict) -> tuple[str | None, list[dict]]:
     integration = manifest.get("integration") or {}
     name = integration.get("validation_profile") or cfg["validation"].get("integration_profile")
-    if name:
-        return name, list(cfg["validation"]["profiles"][name]["steps"])
     default = cfg["validation"].get("default_profile")
-    if default:
-        return default, [s for s in cfg["validation"]["profiles"][default]["steps"] if s["owner"] == "closeout"]
-    return None, []
+    profile = name or default
+    steps = [s for s in cfg["validation"]["profiles"][profile]["steps"] if name or s["owner"] == "closeout"] if profile else []
+    # Each route is already pinned in its task contract. Fold those checks into
+    # the candidate gate without changing the historical per-package contract.
+    if state.get("lean"):
+        resources = cfg["validation"].get("resources", {})
+        scheduled = [(s, resources.get(profile, {}).get(s['name'])) for s in steps]
+        for route in manifest["_resolved"].values():
+            source = route["validation_profile"]
+            for step in route["validation_steps"]:
+                resource = resources.get(source, {}).get(step['name'])
+                if (step, resource) in scheduled:
+                    continue
+                label = f"{source}--{step['name']}"
+                deferred = {**step, 'name': label, '_source_profile': source, '_source_step': step['name']}
+                same = next((s for s in steps if s['name'] == label), None)
+                if same is None:
+                    steps.append(deferred)
+                    scheduled.append((step, resource))
+                elif same != deferred:
+                    raise AidfError(f'ambiguous deferred validation name: {label}')
+                profile = profile or source
+    return profile, steps
 
 
 def guard_phase(task_id: str, task: dict, event: str) -> None:
