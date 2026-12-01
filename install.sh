@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Install the AI Development Framework into a project using the latest stable release.
 #
-#   install.sh [--version <tag|commit>] [--target <project-dir>] [--dry-run] [--no-bootstrap]
+#   install.sh [--version <tag|commit>] [--target <project-dir>] [--dry-run]
+#              [--documentation-mcp <server> | --no-bootstrap]
 #
 # With no stable release tag, install the default branch of origin.
 # A checkout without origin uses local tags and HEAD.
@@ -23,6 +24,9 @@ while [ $# -gt 0 ]; do
       [ -n "${2:-}" ] || { echo "error: --version requires a tag or commit" >&2; exit 2; }
       REF="$2"; shift 2 ;;
     --target) TARGET="${2:-}"; shift 2 ;;
+    --documentation-mcp)
+      [ -n "${2:-}" ] || { echo "error: --documentation-mcp requires a server name" >&2; exit 2; }
+      EXTRA+=(--documentation-mcp "$2"); shift 2 ;;
     --dry-run) EXTRA+=(--dry-run); shift ;;
     --no-bootstrap) EXTRA+=(--no-bootstrap); shift ;;
     -h|--help) usage; exit 0 ;;

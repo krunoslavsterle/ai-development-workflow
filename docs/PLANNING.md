@@ -2,6 +2,11 @@
 
 Contracts for planning and execution packages. The `plan-increment` skill delegates drafting and coordinates approval and preparation. The planner returns local artifacts to the coordinating session.
 
+The orchestrator sends the objective, approved constraints and source references.
+The planner locates and reads the authoritative documentation and resolves routine
+technical planning decisions within the approved contract. It follows the project
+protocol for authorized publication and returns the published references.
+
 ## Inputs, in this order
 
 1. Approved requirements and the increment/task records (configured provider).
@@ -178,8 +183,8 @@ changes an approved contract, hold affected work. Record the decision and its
 source in the affected specifications or required context, update source references,
 increment `source.plan_revision`, record approval for the revised plan and run
 `aidf prepare <id> --refresh` before dispatching or resuming affected work.
-An approval in an external provider or a message to a worker must be reflected
-in the prepared package. Effects: new tasks are added; untouched pending tasks are
+Record approvals that change the task's contract or allowed paths in the prepared
+package before authorizing affected writes. New tasks are added; untouched pending tasks are
 removed when dropped from the plan. Tasks with progress remain in the package. A changed
 task contract or routing reopens affected tasks and their dependents. Attempt counters and
 retry budgets carry forward. Changed plan inputs require a new revision.

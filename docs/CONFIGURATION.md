@@ -19,7 +19,7 @@ are rejected.
 | `documentation.provider` | `local` | `local` or `external` |
 | `documentation.requirements`, `.task_source` | - | local requirement/task locations |
 | `documentation.external.name` | required if external | provider name, e.g. `salt.md` |
-| `documentation.external.mcp_server` | - | MCP server name configured in the harness |
+| `documentation.external.mcp_server` | - | MCP server name configured in the harness. Install or update makes it available to the Pi planner. |
 | `documentation.external.protocol` | - | project document with id/status mapping rules |
 | `architecture.entrypoint`, `.system_map`, `.systems`, `.decisions` | - | durable architecture locations |
 | `instructions.project_workflow`, `.coding_standards` (+ any key) | - | project instruction documents |

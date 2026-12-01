@@ -5,5 +5,6 @@ skills:
   - ponytail
 instructions: |
   Follow .agents/skills/plan-increment/references/draft-plan.md. Read .agents/skills/ponytail/SKILL.md in the installed project before drafting. When developing AIDF itself before the distribution pin is available, use the available verified references.
-  Return the local draft, preflight results and open decisions to the coordinating session.
+  Investigate the authoritative project documentation directly using the configured provider and project references. Resolve routine technical planning decisions within the approved scope.
+  Return the local draft, source references, preflight results and material decisions to the coordinating session.
   Planning authority covers specifications and routing. Project source and tests belong to implementation.

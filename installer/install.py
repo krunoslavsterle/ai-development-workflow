@@ -27,6 +27,7 @@ import tempfile
 from pathlib import Path
 
 MANIFEST_REL = ".ai-framework/managed-files.json"
+PROJECT_CONFIG_REL = ".ai-framework/project.yaml"
 MANIFEST_SCHEMA_VERSION = 1
 TXN_REL = ".ai-framework/.txn"
 # source prefix -> destination prefix
@@ -39,9 +40,9 @@ DISTRIBUTION = (
     ("VERSION", ".ai-framework/VERSION"),
 )
 MANAGED_PREFIXES = (".codex/agents/", ".pi/agents/", ".agents/skills/", ".ai-framework/")
-PROJECT_OWNED = {".codex/config.toml", ".ai-framework/project.yaml", "AGENTS.md", MANIFEST_REL}
+PROJECT_OWNED = {".codex/config.toml", PROJECT_CONFIG_REL, "AGENTS.md", MANIFEST_REL}
 BOOTSTRAP = (
-    ("templates/project.yaml", ".ai-framework/project.yaml"),
+    ("templates/project.yaml", PROJECT_CONFIG_REL),
     ("templates/AGENTS.md", "AGENTS.md"),
     ("templates/codex-config.toml", ".codex/config.toml"),
 )
@@ -105,12 +106,14 @@ def render_codex_agent(agent: dict, shared_skills: list[str]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render_pi_agent(agent: dict) -> str:
+def render_pi_agent(agent: dict, documentation_server: str | None) -> str:
     lines = ["---", f'name: "{agent["name"]}"', "description: |-"]
     # Pi's frontmatter parser supports literal blocks and reads quoted scalars
     # without decoding YAML escapes.
     lines.extend(f"  {line}" for line in agent["description"].strip().split("\n"))
     lines.extend(("inheritProjectContext: true", "inheritSkills: false"))
+    if agent["name"] == "planner" and documentation_server:
+        lines.append(f'tools: "read, bash, edit, write, mcp:{documentation_server}"')
     if agent["skills"]:
         lines.append(f'skills: "{", ".join(agent["skills"])}"')
     if "model" in agent:
@@ -121,7 +124,7 @@ def render_pi_agent(agent: dict) -> str:
     return "\n".join(lines)
 
 
-def collect_agents(source: Path, paths: list[Path]) -> dict[str, dict]:
+def collect_agents(source: Path, paths: list[Path], documentation_server: str | None) -> dict[str, dict]:
     try:
         import yaml
     except ImportError as exc:
@@ -153,11 +156,12 @@ def collect_agents(source: Path, paths: list[Path]) -> dict[str, dict]:
             raise InstallError(f"{label}: model must be a single model ID")
         codex = render_codex_agent(agent, shared_skills)
         files[f".codex/agents/{name}.toml"] = {"content": codex.encode(), "mode": "644"}
-        files[f".pi/agents/{name}.md"] = {"content": render_pi_agent(agent).encode(), "mode": "644"}
+        pi = render_pi_agent(agent, documentation_server)
+        files[f".pi/agents/{name}.md"] = {"content": pi.encode(), "mode": "644"}
     return files
 
 
-def collect_source(source: Path) -> dict[str, dict]:
+def collect_source(source: Path, documentation_server: str | None) -> dict[str, dict]:
     agents_dir = source / "agents"
     if agents_dir.is_symlink():
         raise InstallError("symbolic link in distribution source: agents")
@@ -168,7 +172,7 @@ def collect_source(source: Path) -> dict[str, dict]:
             raise InstallError("symbolic link in canonical agent definitions")
         if any(agents_dir.glob("*.toml")):
             raise InstallError("canonical agent definitions coexist with legacy Codex files")
-        files = collect_agents(source, agent_paths)
+        files = collect_agents(source, agent_paths, documentation_server)
     else:
         # Older pins ship ready-made Codex definitions.
         files = {}
@@ -224,26 +228,49 @@ def load_manifest(target: Path) -> dict | None:
 
 # --------------------------------------------------------------------------- unfinished packages
 
-def unfinished_packages(target: Path) -> list[str]:
-    exec_dir = ".agent-work"
-    config = check_dest(target, ".ai-framework/project.yaml")
-    if config.exists():
-        try:
-            import yaml
-        except ImportError as exc:
-            raise InstallError(f"PyYAML is required to read the execution directory in {config}") from exc
-        if not config.is_file():
-            raise InstallError(f"expected a configuration file at {config}")
-        try:
-            data = yaml.safe_load(config.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, yaml.YAMLError) as exc:
-            raise InstallError(f"cannot read the execution directory from {config}: {exc}") from exc
-        if not isinstance(data, dict) or not isinstance(data.get("execution", {}), dict):
-            raise InstallError(f"invalid execution configuration in {config}")
-        configured = data.get("execution", {}).get("directory", exec_dir)
-        if not isinstance(configured, str) or not safe_rel(configured.rstrip("/")):
-            raise InstallError(f"invalid execution.directory in {config}")
-        exec_dir = configured.rstrip("/")
+def read_project_config(target: Path) -> dict:
+    config = check_dest(target, PROJECT_CONFIG_REL)
+    if not config.exists():
+        return {}
+    if not config.is_file():
+        raise InstallError(f"expected a configuration file at {config}")
+    try:
+        import yaml
+    except ImportError as exc:
+        raise InstallError(f"PyYAML is required to read {config}") from exc
+    try:
+        data = yaml.safe_load(config.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, yaml.YAMLError) as exc:
+        raise InstallError(f"cannot read {config}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise InstallError(f"expected a configuration mapping in {config}")
+    return data
+
+
+def validate_documentation_server(server: object, field: str) -> str:
+    if not isinstance(server, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", server):
+        raise InstallError(f"{field}: expected an MCP server name")
+    return server
+
+
+def planner_documentation_server(config: dict) -> str | None:
+    docs = config.get("documentation")
+    if not isinstance(docs, dict) or docs.get("provider") != "external":
+        return None
+    external = docs.get("external")
+    if not isinstance(external, dict) or "mcp_server" not in external:
+        return None
+    return validate_documentation_server(external["mcp_server"], "documentation.external.mcp_server")
+
+
+def unfinished_packages(target: Path, config: dict) -> list[str]:
+    execution = config.get("execution", {})
+    if not isinstance(execution, dict):
+        raise InstallError("invalid execution configuration in .ai-framework/project.yaml")
+    configured = execution.get("directory", ".agent-work")
+    if not isinstance(configured, str) or not safe_rel(configured.rstrip("/")):
+        raise InstallError("invalid execution.directory in .ai-framework/project.yaml")
+    exec_dir = configured.rstrip("/")
 
     found = []
     for sub in ("increments", "standalone"):
@@ -414,11 +441,19 @@ def rollback_dir(target: Path, txn: Path) -> int:
 
 # --------------------------------------------------------------------------- main
 
-def render_bootstrap(source: Path, src_rel: str, target: Path) -> bytes:
+def render_bootstrap(source: Path, src_rel: str, target: Path, documentation_server: str | None) -> bytes:
     text = (source / src_rel).read_text(encoding="utf-8")
     if src_rel.endswith("project.yaml"):
         name = re.sub(r"[^A-Za-z0-9._-]+", "-", target.name).strip("-") or "MyProject"
         text = text.replace("name: MyProject", f"name: {name}", 1)
+        if documentation_server:
+            server = json.dumps(documentation_server)
+            text = re.sub(r"^  provider: local\b.*$", "  provider: external", text, count=1, flags=re.MULTILINE)
+            text = re.sub(
+                r"^  # external:.*\n  #   name:.*\n  #   mcp_server:.*$",
+                f"  external:\n    name: {server}\n    mcp_server: {server}",
+                text, count=1, flags=re.MULTILINE,
+            )
     return text.encode("utf-8")
 
 
@@ -446,10 +481,11 @@ def run(args: argparse.Namespace) -> int:
                            "already installed; use update.sh to change versions")
     if args.mode == "update" and not old:
         raise InstallError("framework is not installed in the target (no managed-files manifest); use install.sh")
+    config = read_project_config(target)
     current_pin = f"Continue with installed pin {old['source_revision']} and its matching project.yaml." if old else None
     if old and old.get("source_revision") != args.revision:
         try:
-            unfinished = unfinished_packages(target)
+            unfinished = unfinished_packages(target, config)
         except InstallError as exc:
             raise InstallError(f"{exc}\n{current_pin}") from exc
         if unfinished:
@@ -460,14 +496,21 @@ def run(args: argparse.Namespace) -> int:
                 "the work or explicitly abandon it before changing pins. Recover unreadable state from a backup."
             )
 
-    files = collect_source(source)
-    ops, conflicts = plan(target, files, old)
     bootstrap = []
     if args.mode == "install" and not old and not args.no_bootstrap:
         for src_rel, dest_rel in BOOTSTRAP:
             dest = check_dest(target, dest_rel)
             if not dest.exists() and (source / src_rel).is_file():
                 bootstrap.append(dest_rel)
+    if args.documentation_mcp:
+        if PROJECT_CONFIG_REL not in bootstrap:
+            raise InstallError("--documentation-mcp requires a first installation that creates project.yaml; "
+                               "for an existing configuration, edit project.yaml and use update.sh")
+        documentation_server = validate_documentation_server(args.documentation_mcp, "--documentation-mcp")
+    else:
+        documentation_server = planner_documentation_server(config)
+    files = collect_source(source, documentation_server)
+    ops, conflicts = plan(target, files, old)
     ignore_rel = ".agent-work/.gitignore"
     if not (target / ".agent-work").exists():
         bootstrap.append(ignore_rel)
@@ -519,7 +562,7 @@ def run(args: argparse.Namespace) -> int:
                 content = b"# Local AI execution workspace: never committed.\n*\n"
             else:
                 src_rel = next(s for s, d in BOOTSTRAP if d == rel)
-                content = render_bootstrap(source, src_rel, target)
+                content = render_bootstrap(source, src_rel, target, documentation_server)
             transaction.apply(rel, content, "644")
         transaction.apply(MANIFEST_REL, (json.dumps(manifest, indent=2) + "\n").encode("utf-8"), "644")
         for op in ops:
@@ -536,7 +579,7 @@ def run(args: argparse.Namespace) -> int:
     transaction.commit()
     print(f"done: framework {version} installed into {target}")
     if bootstrap and args.mode == "install":
-        print("next: edit .ai-framework/project.yaml, then run .ai-framework/scripts/aidf doctor")
+        print("next: review .ai-framework/project.yaml, then run .ai-framework/scripts/aidf doctor")
     return 0
 
 
@@ -549,6 +592,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ref", required=True, help="requested Git reference")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--no-bootstrap", action="store_true")
+    parser.add_argument("--documentation-mcp", metavar="SERVER", help="bootstrap external documentation using this MCP server")
     args = parser.parse_args(argv)
     try:
         return run(args)

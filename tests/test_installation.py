@@ -106,6 +106,7 @@ class InstallationTests(InstalledCliTestCase):
                 self.assertEqual(config["skills"].split(", "), skills)
                 self.assertIs(config["inheritProjectContext"], True)
                 self.assertIs(config["inheritSkills"], False)
+                self.assertNotIn("tools", config)
                 self.assertEqual(codex["skills"]["config"], [
                     {"name": skill, "enabled": False} for skill in all_skills if skill not in skills
                 ])
@@ -117,6 +118,46 @@ class InstallationTests(InstalledCliTestCase):
         preview = self.install_command("install.sh", self.revision, "--dry-run", target=target)
         self.assertIn("dry-run", preview)
         self.assertEqual(list(target.iterdir()), [])
+
+    def test_first_install_can_bootstrap_external_documentation_and_planner_together(self):
+        project = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="aidf-external-bootstrap-")))
+        options = ("--documentation-mcp", "salt-md")
+        self.install_command("install.sh", self.revision, *options, "--dry-run", target=project)
+        self.assertEqual(list(project.iterdir()), [])
+        self.install_command("install.sh", self.revision, *options, target=project)
+
+        config = yaml.safe_load((project / CONFIG).read_text(encoding="utf-8"))
+        self.assertEqual(config["documentation"]["provider"], "external")
+        self.assertEqual(config["documentation"]["external"], {"name": "salt-md", "mcp_server": "salt-md"})
+        planner = (project / ".pi/agents/planner.md").read_text(encoding="utf-8")
+        self.assertIn('tools: "read, bash, edit, write, mcp:salt-md"', planner)
+
+    def test_external_documentation_server_follows_project_config_on_install_and_update(self):
+        project = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="aidf-external-docs-")))
+        (project / CONFIG).parent.mkdir()
+        config = yaml.safe_load((self.project / CONFIG).read_text(encoding="utf-8"))
+        config["documentation"] = {
+            "provider": "external",
+            "external": {"name": "salt.md", "mcp_server": "salt_md"},
+        }
+        project_config = project / CONFIG
+        project_config.write_text(yaml.safe_dump(config), encoding="utf-8")
+        self.install_command("install.sh", self.revision, target=project)
+        planner = project / ".pi/agents/planner.md"
+        self.assertIn('tools: "read, bash, edit, write, mcp:salt_md"', planner.read_text())
+        self.assertNotIn("mcp:salt_md", (project / ".pi/agents/worker-strong.md").read_text())
+
+        config["documentation"]["external"]["mcp_server"] = "design-docs"
+        updated_config = yaml.safe_dump(config)
+        project_config.write_text(updated_config, encoding="utf-8")
+        self.install_command("update.sh", self.update_revision, target=project)
+        self.assertIn('tools: "read, bash, edit, write, mcp:design-docs"', planner.read_text())
+        self.assertEqual(project_config.read_text(), updated_config)
+
+        config["documentation"]["provider"] = "local"
+        project_config.write_text(yaml.safe_dump(config), encoding="utf-8")
+        self.install_command("update.sh", self.update_revision, target=project)
+        self.assertNotIn("tools:", planner.read_text().split("---\n", 2)[1])
 
     def test_update_and_rollback_preserve_project_files_and_match_hashes(self):
         before = self.assert_managed_manifest(self.revision, self.base_version)

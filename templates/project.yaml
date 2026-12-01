@@ -14,7 +14,7 @@ documentation:
   task_source: docs/tasks/
   # external:                      # when provider: external
   #   name: salt.md
-  #   mcp_server: salt             # MCP server configured in .codex/config.toml (no ids here)
+  #   mcp_server: salt_md          # Name of the MCP server configured in the runtime
   #   protocol: docs/development/DOCUMENTATION_PROVIDER.md
 
 architecture:

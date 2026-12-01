@@ -37,6 +37,19 @@ and `.ai-framework/scripts/aidf doctor`. Commit the installation and project ski
 before preparing an increment. AIDF 2 pins task skill files to Git blobs at the
 approved project baseline.
 
+To start a new project with an external documentation provider, pass its
+configured Pi server name on the first install.
+
+```bash
+./install.sh --target /path/to/project --documentation-mcp salt-md
+```
+
+The installer creates `.ai-framework/project.yaml` with that provider and
+generates the Pi planner's MCP tools in the same transaction. For existing
+projects, edit `documentation.external.mcp_server` in the project configuration
+and run `update.sh`. Pass `--version <installed-commit>` to regenerate the profile
+without changing the framework pin.
+
 ## Update
 
 From the framework checkout:

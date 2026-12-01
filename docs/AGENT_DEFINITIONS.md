@@ -28,6 +28,12 @@ Pi child definitions inherit project context such as
 can still list Ponytail through shared discovery. AIDF assigns it to Planner and
 Worker roles. Project skills assigned to a worker remain explicit paths in its brief.
 
+For an external documentation provider, install and update add the server named
+in `documentation.external.mcp_server` to the Pi planner's local tools as an
+`mcp:<server>` selector. Configure the server and its credentials in Pi. The planner
+uses the provider protocol to read source material and publish authorized plan changes.
+Execution status updates belong to the orchestrator.
+
 ## Runtime compatibility
 
 Trust the project in your runtime. Pi delegation requires the

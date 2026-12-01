@@ -6,10 +6,15 @@ All notable changes are documented here. The project follows semantic versioning
 
 - Generate Codex and Pi agent files from four shared role definitions. Both outputs
   use the existing installer, managed manifest and rollback.
+- Give Pi planners direct access to the project's configured documentation server.
+  Planners research source documents and publish authorized plan changes. Orchestrators
+  record required execution status updates before dispatch and refresh approved scope
+  before releasing affected writes.
 
 - Use one final Increment review. Resolve findings with recorded red/green or procedure
-  evidence, with one optional consultation per task. Missing configured evidence can
-  be supplied without reopening implementation.
+  evidence, with one optional consultation per task. Record the targeted red test
+  before applying a code fix. Missing configured evidence can be supplied without
+  reopening implementation.
 - Reuse compatible integration checks across equivalent commits or unchanged declared
   inputs. Allow exact-commit checks for artifact identity.
 
