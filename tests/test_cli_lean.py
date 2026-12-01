@@ -2,6 +2,7 @@
 
 import json
 import os
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
@@ -21,6 +22,7 @@ class LeanTests(IncrementFixture, InstalledCliTestCase):
         config["validation"]["profiles"]["combined"] = {"steps": [
             {"name": "consumer", "owner": "orchestrator", "run": ["test", "-s", "src/consumer.txt"]}]}
         self.write_yaml(config_path, config)
+        self.base_commit = commit_repository(self.project, self.env, "Commit coordinator validation setup before approval")
         execution, package = self.increment()
         path = package / "manifest.yaml"
         manifest = yaml.safe_load(path.read_text())
@@ -51,6 +53,25 @@ class LeanTests(IncrementFixture, InstalledCliTestCase):
     def submit(self, execution, brief):
         self.aidf("run-validation", execution, brief["task"], "--attempt", str(brief["attempt"]))
         return self.task(execution, brief, "submit")
+
+    def test_existing_increment_checkout_is_assigned_without_a_second_branch(self):
+        subprocess.run(["git", "switch", "-c", "increment/INC-007-example"], cwd=self.project, check=True)
+        execution, package = self.package()
+        first = self.reserve(execution, "T01")
+        self.assertEqual(Path(first['cwd']), self.project)
+        self.assertFalse((package / 'execution/worktrees/integration').exists())
+        self.bind_worker(execution, first, 'original-session')
+        self.worker_commit(first, 'app.txt')
+        self.submit(execution, first)
+
+    def test_first_registration_rejects_moved_head(self):
+        execution, package = self.package()
+        brief = self.reserve(execution, 'T01')
+        checkout = Path(brief['cwd'])
+        (checkout / 'app.txt').write_text('coordinator edit before registration\n')
+        commit_repository(checkout, self.env, 'Late setup')
+        self.bind_worker(execution, brief, 'not-released', expected_code=1)
+        self.assertEqual(self.read_state(package)['tasks']['T01']['phase'], 'reserved')
 
     def test_interruption_preserves_assignment_and_dirty_checkout(self):
         execution, package = self.package()

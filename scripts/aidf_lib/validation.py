@@ -366,8 +366,12 @@ class ValidationTarget:
         return result
 
 
-def _verify_checkout(ctx: Ctx, checkout: Path, branch: str) -> tuple[str, str]:
-    if (not checkout.is_absolute() or checkout == ctx.root or ".." in checkout.parts
+def _verify_checkout(ctx: Ctx, checkout: Path, branch: str, state: dict) -> tuple[str, str]:
+    integration = state.get("integration", {})
+    adopted = (state.get("lean") and integration.get("checkout_owner") == "project"
+               and integration.get("worktree") == str(ctx.root) and integration.get("branch") == branch
+               and packages._lean_increment_branch(branch, state["execution_id"]))
+    if (not checkout.is_absolute() or (checkout == ctx.root and not adopted) or ".." in checkout.parts
             or any(parent.is_symlink() for parent in (checkout, *checkout.parents))
             or not checkout.is_dir() or gitops.repo_toplevel(checkout) != checkout):
         raise AidfError(f"invalid assigned checkout: {checkout}")
@@ -401,7 +405,7 @@ def integration_target(ctx: Ctx, pkg: Path, state: dict, candidate: str | None =
     path = integration.get("worktree")
     checkout = Path(path) if path else packages.integration_worktree(pkg)
     branch = integration["branch"]
-    commit, tree = _verify_checkout(ctx, checkout, branch)
+    commit, tree = _verify_checkout(ctx, checkout, branch, state)
     if (commit, tree) != (integration["commit"], integration["tree"]):
         raise AidfError("integration checkout no longer matches its confirmed commit and tree")
     return ValidationTarget(checkout, branch, commit, tree, state["plan_revision"])
@@ -423,7 +427,7 @@ def _active_attempt(state: dict, task_id: str, number: int) -> dict:
 def _task_target(ctx: Ctx, state: dict, task_id: str, number: int) -> ValidationTarget:
     attempt = _active_attempt(state, task_id, number)
     checkout, branch = Path(attempt["worktree"]), attempt["branch"]
-    commit, tree = _verify_checkout(ctx, checkout, branch)
+    commit, tree = _verify_checkout(ctx, checkout, branch, state)
     if not gitops.is_ancestor(checkout, attempt["base_commit"], commit):
         raise AidfError(f"worker commit is outside the assigned attempt history: {task_id}/{number}")
     if attempt["worker_commit"] not in (None, commit):

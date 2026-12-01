@@ -98,6 +98,7 @@
       "required": ["review_required", "reviews", "outstanding_findings", "evidence", "branch", "commit", "tree", "intent"],
       "properties": {
         "branch": {"type": ["string", "null"]},
+        "checkout_owner": {"const": "project"},
         "commit": {"$ref": "#/$defs/nullable_oid"},
         "tree": {"$ref": "#/$defs/nullable_oid"},
         "intent": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/intent"}]},

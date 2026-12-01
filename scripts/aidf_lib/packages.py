@@ -650,7 +650,15 @@ def integration_guard(ctx: Ctx, execution_id: str):
 
 
 def integration_worktree(pkg: Path) -> Path:
+    # Never accept an arbitrary path from state as an owned/cleanup target.
+    if load_state(pkg)["integration"].get("checkout_owner") == "project":
+        return gitops.repo_toplevel(pkg)
     return safe_join(pkg, "execution/worktrees/integration")
+
+
+def _lean_increment_branch(branch: str, execution_id: str) -> bool:
+    prefix = f"increment/{execution_id}"
+    return branch in (prefix, f"aidf/{execution_id}/integration") or branch.startswith(prefix + "-")
 
 
 def _project_packages(ctx: Ctx):
@@ -773,13 +781,28 @@ def _increment_package_event(ctx: Ctx, pkg: Path, execution_id: str, event: str,
             load_prepared_plan(ctx, pkg, "increment", observed)
             if observed["approval"]["required"] and not observed["approval"].get("ref"):
                 raise AidfError("plan approval reference missing")
-            acquire_writer(ctx, execution_id)
             branch = f"aidf/{execution_id}/integration"
-            root = integration_worktree(pkg)
             base = observed["base_commit"]
-            gitops.ensure_worktree(ctx.root, path=root, branch=branch, base_commit=base)
+            current = gitops.git(ctx.root, "branch", "--show-current").strip()
+            adopt = observed.get("lean") and _lean_increment_branch(current, execution_id)
+            if observed.get("lean"):
+                if gitops.head_commit(ctx.root) != base or gitops.git(ctx.root, "status", "--porcelain", "--", ".ai-framework"):
+                    raise AidfError("commit coordinator setup and approve its exact HEAD as repository.base_commit before starting Lean")
+                if adopt:
+                    gitops._require_clean(ctx.root)
+                else:
+                    existing = gitops.git(ctx.root, "for-each-ref", "--format=%(refname:short)", "refs/heads/increment").splitlines()
+                    if any(_lean_increment_branch(name, execution_id) for name in existing):
+                        raise AidfError("start Lean from the existing increment checkout instead of creating another branch")
+            acquire_writer(ctx, execution_id)
+            if adopt:
+                root, branch = ctx.root, current
+            else:
+                root = integration_worktree(pkg)
+                gitops.ensure_worktree(ctx.root, path=root, branch=branch, base_commit=base)
             tree = gitops.git(root, "rev-parse", "HEAD^{tree}").strip()
-            checkpoint = {"branch": branch, "commit": base, "tree": tree, "worktree": str(root)}
+            checkpoint = {"branch": branch, "commit": base, "tree": tree, "worktree": str(root),
+                          **({"checkout_owner": "project"} if adopt else {})}
         elif event == "resume":
             load_prepared_plan(ctx, pkg, "increment", observed)
         elif event == "block" and (not reason or not next_action):
@@ -1469,8 +1492,9 @@ def _cleanup_worktrees(ctx: Ctx, pkg: Path, state: dict) -> list[dict]:
     if worker := (state.get("lean") or {}).get("worker"):
         if worker["session_id"]:
             raise AidfError("refusing cleanup: confirm the Lean session stopped and close it first")
-        expected[integration_worktree(pkg)] = worker["branch"]
-    if integration["branch"]:
+        if integration.get("checkout_owner") != "project":
+            expected[integration_worktree(pkg)] = worker["branch"]
+    if integration["branch"] and integration.get("checkout_owner") != "project":
         expected[worktrees / "integration"] = integration["branch"]
     if worktrees.is_symlink() or worktrees.resolve() != worktrees:
         raise AidfError("refusing cleanup: the worktree container is symlinked")

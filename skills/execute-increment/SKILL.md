@@ -29,6 +29,8 @@ When a decision changes approved functional scope, requirements, restrictions, s
 
 ## Lean increment (`execution_strategy: lean`)
 
+Commit coordinator setup (including validation profiles) before pinning the plan baseline. Start from that exact clean HEAD. If an `increment/<id>` or `increment/<id>-<slug>` checkout already exists, run the helper there; it adopts the branch and checkout without creating another. Otherwise start from the approved base and let the helper create the single increment branch; do not create a coordinating branch afterwards. Never cherry-pick setup into a reserved worker checkout.
+
 New increment templates select this strategy: one increment branch and one checkout for implementation, repairs, formatting, review and CI. `integrate` records the verified commit already on the increment branch; it does not merge or create a branch. If final CI fails after findings have passed, reopen the responsible task with the failed check as the reason and fix it here, not on a side branch. Explicitly requested publication is a Git operation on the verified SHA, not another implementation attempt.
 
 Reserve with `task … start` or `fix-start`, confirm and register the actual session, cwd and profile with `session`, and run the assigned bound checks before `submit`. Use the final candidate procedure below for review and acceptance.

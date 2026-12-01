@@ -614,6 +614,8 @@ def _reserve_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: di
         base = worker["head"] if worker else increment_head(ctx, pkg, observed)
         number = max((a["attempt_id"] for a in task["attempt_history"]), default=0) + 1
         path = _attempt_path(pkg, task_id, number, lean=bool(lean))
+        if lean and gitops.git(ctx.root, "diff", "--name-only", observed["base_commit"], "--", ".ai-framework"):
+            raise AidfError("coordinator framework configuration differs from the approved increment baseline")
         branch = observed["integration"]["branch"] if lean else f"aidf/{observed['execution_id']}/{task_id}/{number}"
         if worker:
             base = worker["head"]
@@ -660,7 +662,7 @@ def _reserve_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: di
     result_path = safe_join(pkg, attempt["result_ref"])
     if reserved_now and result_path.exists():
         raise AidfError("reserved result path already contains an artifact", result_ref=str(result_path))
-    if (reserved_now and not worker) or not root.exists():
+    if (reserved_now and not worker and observed["integration"].get("checkout_owner") != "project") or not root.exists():
         if worker and "model" in worker:
             raise AidfError("Lean checkout is missing; restore it before resuming the assignment")
         gitops.ensure_worktree(ctx.root, path=root, branch=attempt["branch"], base_commit=attempt["base_commit"])
@@ -1532,7 +1534,11 @@ def _bind_increment_worker(ctx: Ctx, pkg: Path, execution_id: str, task_id: str 
         if cwd is None or not Path(cwd).is_absolute() or Path(cwd).resolve() != Path(attempt["worktree"]):
             raise AidfError("worker registration requires the runtime-confirmed absolute --cwd for the reserved worktree",
                             expected=attempt["worktree"], reported=cwd)
-        _attempt_checkout(ctx, pkg, attempt, clean=False)
+        checkout, head = _attempt_checkout(ctx, pkg, attempt, clean=False)
+        if lean and not attempt.get("started_at") and (head != attempt["base_commit"] or gitops.dirty_files(checkout)):
+            raise AidfError("reserved Lean checkout moved or is dirty before first writer registration; reconcile setup before writing")
+        if lean and gitops.git(ctx.root, "diff", "--name-only", observed["base_commit"], "--", ".ai-framework"):
+            raise AidfError("coordinator framework configuration differs from the approved increment baseline")
         if attempt.get("reuse_session") and attempt["reuse_session"] != session_id:
             raise AidfError("reported session differs from the reserved idle session")
         check_spawn_receipt(attempt["spawn"], model, reasoning)
