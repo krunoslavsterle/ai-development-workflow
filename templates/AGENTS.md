@@ -8,6 +8,7 @@
 - **Standalone** for one task with execution gates. Use the `execute-standalone` skill.
 - **Increment** for coordinated tasks. The main session uses the `plan-increment` skill and, after approval, `execute-increment`. Work in each assigned checkout and use the canonical package paths from the brief.
 - In every mode, suggested implementation steps and paths are advisory. Adapt them within approved functional scope without a new plan or session; preserve explicit restrictions, security contracts and required gates.
+- Do not merge to a delivery branch or push unsolicited. When explicitly asked to publish, use normal Git integration of the verified commit, or a PR if branch protection requires it. Do not include unrelated working changes.
 - Read-only questions use ordinary repository inspection.
 
 ## Project

@@ -8,7 +8,7 @@ from unittest.mock import patch
 import yaml
 
 from cli_fixture import InstalledCliTestCase, commit_repository
-from scripts.aidf_lib import gitops, packages, tasks
+from scripts.aidf_lib import packages, tasks
 from test_cli_next import IncrementFixture
 from test_cli_review_artifact import write_candidate_artifact
 
@@ -105,13 +105,7 @@ class LeanTests(IncrementFixture, InstalledCliTestCase):
         self.assertEqual(self.aidf("diff", execution, "T01")[1]["target"], head)
         self.submit(execution, replacement)
         # Stop after the real integration branch advanced but before the local success checkpoint.
-        advance = gitops.advance_integration
-
-        def interrupted(*args, **kwargs):
-            advance(*args, **kwargs)
-            raise InterruptedError("after Git and before the state checkpoint")
-
-        with patch.dict(os.environ, self.env, clear=True), patch.object(gitops, "advance_integration", interrupted):
+        with patch.dict(os.environ, self.env, clear=True), patch.object(tasks, "_finish_intent", side_effect=InterruptedError):
             with self.assertRaises(InterruptedError):
                 tasks.task_event(packages.make_ctx(self.project), execution, ["T02"], "integrate",
                                  {"attempt": replacement["attempt"]})
@@ -121,7 +115,7 @@ class LeanTests(IncrementFixture, InstalledCliTestCase):
         state = self.read_state(package)
         self.assertEqual(len([h for h in state["history"] if h["event"] == "integration-intent"]), 1)
         self.assertTrue(all(t["completed_at"] is None for t in state["tasks"].values()))
-        self.assertEqual(sorted(p.name for p in (package / "execution/worktrees").iterdir()), ["integration", "worker"])
+        self.assertEqual(sorted(p.name for p in (package / "execution/worktrees").iterdir()), ["integration"])
 
     def test_provider_recovery_review_fix_and_acceptance(self):
         execution, package = self.package(external=True)

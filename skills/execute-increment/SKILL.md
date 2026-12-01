@@ -30,6 +30,8 @@ When a decision changes approved functional scope, requirements, restrictions, s
 
 ## Lean increment (`execution_strategy: lean`)
 
+New increment templates select this strategy: one increment branch and one checkout for implementation, repairs, formatting, review and CI. `integrate` records the verified commit already on the increment branch; it does not merge or create a branch. If final CI fails after findings have passed, reopen the responsible task with the failed check as the reason and fix it here, not on a side branch. Explicitly requested publication is a Git operation on the verified SHA, not another implementation attempt.
+
 Use the same lifecycle and final candidate policy below, with the following changes to task attempts:
 
 - Give the initial worker the approved increment's `context_brief` once. Reserve one task at a time. When the helper returns `reuse_session`, verify the writer is idle, then continue that exact native session in the same `cwd`. Register the task before releasing writes; pass only the new task ID, approved inputs/checks, and any finding references. Do not fork, dispatch a new worker or create a worktree per task. Never allow two runtime writers.

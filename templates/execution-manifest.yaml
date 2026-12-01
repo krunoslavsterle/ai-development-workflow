@@ -5,7 +5,7 @@ schema_version: 2
 framework_version: "{{FRAMEWORK_VERSION}}"
 
 mode: increment
-# execution_strategy: lean            # opt-in for the isolated single-worker experiment; omitted = task
+execution_strategy: lean              # one increment branch/checkout; task explicitly selects isolated attempts
 execution_id: "{{EXECUTION_ID}}"
 title: "{{TITLE}}"
 

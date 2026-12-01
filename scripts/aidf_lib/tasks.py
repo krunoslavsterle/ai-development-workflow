@@ -505,7 +505,7 @@ def _require_attempt(state: dict, task_id: str, number: int | None) -> dict:
 
 
 def _attempt_path(pkg: Path, task_id: str, number: int, *, lean: bool = False) -> Path:
-    return safe_join(pkg, "execution/worktrees/worker" if lean else f"execution/worktrees/{task_id}-{number}")
+    return integration_worktree(pkg) if lean else safe_join(pkg, f"execution/worktrees/{task_id}-{number}")
 
 
 def _attempt_result_path(task_id: str, number: int) -> str:
@@ -611,10 +611,10 @@ def _reserve_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: di
                 raise AidfError("requested idle session is incompatible with the reserved worker context")
         check_slot_capacity(ctx, observed, runtime_limit=opts.get("runtime_limit"),
                             open_sessions=opts.get("open_sessions"), reuse=bool(reuse))
-        base = increment_head(ctx, pkg, observed)
+        base = worker["head"] if worker else increment_head(ctx, pkg, observed)
         number = max((a["attempt_id"] for a in task["attempt_history"]), default=0) + 1
         path = _attempt_path(pkg, task_id, number, lean=bool(lean))
-        branch = f"aidf/{observed['execution_id']}/{('worker' if lean else f'{task_id}/{number}')}"
+        branch = observed["integration"]["branch"] if lean else f"aidf/{observed['execution_id']}/{task_id}/{number}"
         if worker:
             base = worker["head"]
             _, head = _attempt_checkout(ctx, pkg, {"task_id": task_id, "attempt_id": number,
@@ -857,8 +857,11 @@ def _apply_intent(ctx: Ctx, pkg: Path, observed: dict) -> dict:
         if unmet:
             raise AidfError("attempt checks are not satisfied", unmet=unmet,
                             next_action="rerun the checks or use task block --cancel-intent for this attempt")
-    gitops.advance_integration(root, branch=intent["branch"], before=intent["before"],
-                               candidate_commit=candidate, fast_forward=bool(lean))
+    if lean:
+        if inspection != "applied":
+            raise AidfError("increment branch is not at its verified worker checkpoint")
+    else:
+        gitops.advance_integration(root, branch=intent["branch"], before=intent["before"], candidate_commit=candidate)
     with mutate(pkg) as state:
         integration = state["integration"]
         if integration["intent"] != intent or state["plan_revision"] != intent["plan_revision"]:
@@ -945,7 +948,7 @@ def _prepare_attempt_merge(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt
     task = observed["tasks"][task_id]
     guard_phase(task_id, task, "integrate")
     attempt = _current_attempt(observed, task_id, number)
-    before = increment_head(ctx, pkg, observed)
+    before = observed["integration"]["commit"] if observed.get("lean") else increment_head(ctx, pkg, observed)
     worker = attempt["worker_commit"]
     if observed.get("lean"):
         _lean_integration_tasks(ctx, pkg, observed, task_id, number, before)
@@ -1108,7 +1111,11 @@ def _increment_task_event(ctx: Ctx, pkg: Path, execution_id: str, task_ids: list
             result = _integrate_increment(ctx, pkg, observed, task_id, rt, opts)
         elif event == "reopen":
             check_package_running(observed, "reopen")
-            if any(r.get("final") and r["verdict"] != "ABORTED" for r in observed["integration"]["reviews"]):
+            reviews = observed["integration"]["reviews"]
+            ci_repair = (observed.get("lean") and reviews and reviews[-1]["verdict"] in ("BLOCKED", "APPROVED")
+                         and not observed["integration"]["outstanding_findings"] and any(
+                             step["latest"] == "failed" for step in integration_validation_missing(ctx, observed, manifest)))
+            if not ci_repair and any(r.get("final") and r["verdict"] != "ABORTED" for r in reviews):
                 raise AidfError("task scope is frozen after final review starts; use the assigned review findings")
             guard_phase(task_id, observed["tasks"][task_id], "reopen")
             attempt = _require_attempt(observed, task_id, opts.get("attempt"))
@@ -1118,6 +1125,8 @@ def _increment_task_event(ctx: Ctx, pkg: Path, execution_id: str, task_ids: list
                 require_state_revision(state, observed)
                 task = state["tasks"][task_id]
                 state["completion_snapshot"] = None
+                if ci_repair and reviews[-1]["verdict"] == "APPROVED":
+                    state["integration"]["reviews"][-1]["superseded"] = True
                 set_phase(state, task_id, task, "fix-needed", "reopen", reason=opts["reason"],
                           attempt_id=attempt["attempt_id"])
                 task["next_action"] = next_action_for(task)
@@ -1862,7 +1871,10 @@ def _resume_increment(ctx: Ctx, pkg: Path, observed: dict) -> dict:
                 require_writer(ctx, execution_id)
                 output["recovered_integration"] = _finish_intent(ctx, pkg, intent)
                 observed = load_state(pkg)
-            if observed["integration"]["commit"]:
+            if observed.get("lean", {}).get("worker") and not all(
+                    t["phase"] == "integrated" for t in observed["tasks"].values()):
+                output["head"] = gitops.head_commit(integration_worktree(pkg))
+            elif observed["integration"]["commit"]:
                 output["head"] = increment_head(ctx, pkg, observed)
     except AidfError as exc:
         issues.extend(exc.details.get("issues") or [exc.message])

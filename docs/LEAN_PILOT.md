@@ -1,6 +1,6 @@
 # Lean increment experiment
 
-Lean is an opt-in increment strategy, not a change to Direct, Standalone, or existing increment packages. Install the experiment from an exact Git commit in an isolated checkout. The prepared state pins the installer commit and Lean protocol version. Do not switch a prepared package between strategies or downgrade a checkout that contains an open Lean package.
+Lean is the default strategy in newly generated increment manifests, not a change to Direct, Standalone, or existing increment packages. Install the experiment from an exact Git commit in an isolated checkout. The prepared state pins the installer commit and Lean protocol version. Do not switch a prepared package between strategies or downgrade a checkout that contains an open Lean package.
 
 ## Prepare and execute
 
@@ -8,7 +8,7 @@ Set `execution_strategy: lean` in the increment manifest before approval and pre
 
 `start` reserves the increment's single worker checkout and the first task checkpoint. Give the worker its brief once. Later `start`/`fix-start` calls select task checkpoints within that same assignment. They return its existing session ID (`reuse_session`) and checkout; task registration fences each write turn. Do not open another worker session just because the next task was reserved. Native Pi session persistence is sufficient: confirm the worker is idle, then continue by the saved session with the existing runtime or `pi --session <id-or-path>` in the assigned directory. Do not fork. Pi compaction does not change task ownership or the recorded checkpoint. A baseline installation of Pi 1.7.0 exposes `--session`, `--resume`, `--list-models`, and `--thinking`.
 
-On task completion, commit, record the task checks and update the checkpoint result artifact with its Git SHA. `submit` verifies the commit, protected paths and evidence and records Implemented in state. The next dependent task starts from that commit with no intervening merge. At the end, integrate the last checkpoint: the helper verifies all staged task spans, artifacts and checks and fast-forwards the existing integration checkout using a recoverable intent. Final review and repair proof use the same commands as the task-oriented strategy. A fix uses the same worker checkout/session, keeps the finding ID, and marks only its task Active until the fix checkpoint. Results and review evidence retain the snapshots they actually covered.
+On task completion, commit, record the task checks and update the checkpoint result artifact with its Git SHA. `submit` verifies the commit, protected paths and evidence and records Implemented in state. The next dependent task starts from that commit with no intervening merge. At the end, integrate the last checkpoint: the helper verifies all staged task spans, artifacts and checks and records the current commit of the same increment checkout using a recoverable intent. There is no separate worker branch or merge. Final review and repair proof use the same commands as the task-oriented strategy. A fix uses the same worker checkout/session, keeps the finding ID, and marks only its task Active until the fix checkpoint. Results and review evidence retain the snapshots they actually covered.
 
 ### Recovery
 

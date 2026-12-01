@@ -1469,7 +1469,7 @@ def _cleanup_worktrees(ctx: Ctx, pkg: Path, state: dict) -> list[dict]:
     if worker := (state.get("lean") or {}).get("worker"):
         if worker["session_id"]:
             raise AidfError("refusing cleanup: confirm the Lean session stopped and close it first")
-        expected[worktrees / "worker"] = worker["branch"]
+        expected[integration_worktree(pkg)] = worker["branch"]
     if integration["branch"]:
         expected[worktrees / "integration"] = integration["branch"]
     if worktrees.is_symlink() or worktrees.resolve() != worktrees:

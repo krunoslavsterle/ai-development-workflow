@@ -245,7 +245,7 @@ def _start_candidate_review(ctx: Ctx, pkg: Path, opts: dict) -> dict:
         if (previous and previous["verdict"] == "APPROVED" and not previous.get("superseded")
                 and _matches_target(previous, target) and previous.get("final") == final):
             return _candidate_review_brief(ctx, pkg, state, previous, target, review_cfg)
-        if any(entry.get("final") and entry["verdict"] in ("APPROVED", "BLOCKED") for entry in reviews):
+        if any(entry.get("final") and not entry.get("superseded") and entry["verdict"] in ("APPROVED", "BLOCKED") for entry in reviews):
             raise AidfError("the single integration review is complete; resolve findings with verification evidence")
         packages.check_slot_capacity(ctx, state, runtime_limit=opts.get("runtime_limit"),
                                      open_sessions=opts.get("open_sessions"))
