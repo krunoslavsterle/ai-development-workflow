@@ -14,7 +14,7 @@ def progress_preflight(manifest: dict) -> list[str]:
             or not all(isinstance(v, str) and v.strip() for v in options.values())
             or len(set(options.values())) != len(STATUSES)
             or not isinstance(contract.get("schema_ref"), str) or not contract["schema_ref"].strip()):
-        return ["Lean external progress requires an approved isolated schema with Planned, Active, Implemented and Done; "
+        return ["Lean external progress requires an approved project or pilot schema with Planned, Active, Implemented and Done; "
                 "verify or migrate it before recording source.progress_sync."]
     tasks = manifest.get("tasks")
     refs = [t.get("source_ref") if isinstance(t, dict) else None for t in tasks] if isinstance(tasks, list) else []

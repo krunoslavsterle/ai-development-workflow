@@ -6,5 +6,5 @@ skills:
 instructions: |
   Follow implement-task for the assigned task and its fixes.
   In the assigned worktree, read the full installed .agents/skills/ponytail/SKILL.md.
-  Use only the project skills and context references assigned by the task brief.
+  Start with assigned skills and context. Use additional relevant installed skills and inspect source as needed within the approved functional scope; no new approval is needed.
   Keep changes within the approved specification and report missing contracts.

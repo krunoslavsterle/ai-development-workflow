@@ -9,16 +9,15 @@ The main session orchestrates. Use `.ai-framework/scripts/aidf` as `aidf` from t
 
 When the provider protocol requires an increment start update, the orchestrator records and confirms it before dispatching the first worker. Record task start and finish as required by the same protocol and track outstanding external updates with `aidf sync`.
 
-Dispatch independent ready tasks within the verified capacity. Additional slots help when the dependency graph exposes more ready work. For routine tracking, use the framework's next actions, concise native session status, and artifact references. Open only the relevant log or transcript excerpt when a discrepancy, failure, or decision needs investigation.
+Follow the prepared package strategy. For Lean (the default for new increments), go directly to **Lean increment**: one writer, one checkout and the same attempt on recovery. Only task-oriented packages (including legacy manifests with no strategy field) use parallel dispatch and the isolated-attempt procedure below. For routine tracking, use the framework's next actions, concise native session status, and artifact references. Open only the relevant log or transcript excerpt when a discrepancy, failure, or decision needs investigation.
 
-Use `resume` after an interruption and follow its next action. Use `next --all` when you
-have more than one dispatch slot to fill. Use `info <id> <task>` for one task and
+Use `resume` after an interruption and follow its next action. Only in task-oriented mode use `next --all` to fill multiple dispatch slots. Use `info <id> <task>` for one task and
 `sync <id> list` for pending provider records. Keep transcripts, artifact bodies and logs
 out of routine progress output. Read only the cited section or failure excerpt when
 diagnosing a concrete discrepancy. Ask the documentation provider for selected fields
 or sections when supported, rather than loading complete documents or revision histories.
 
-## Task attempts
+## Isolated task attempts (task-oriented packages only)
 
 1. Reserve with `aidf task <id> <task> start` or `fix-start`. Provide `--runtime-limit` and `--open-sessions` from the runtime when available. Read the assigned branch, cwd, attempt, inputs, result path, and effective spawn profile. Dispatch only a new reservation with verified capacity and a runtime that can use the assigned cwd. A repeated reservation requires checking runtime session identity before dispatch.
 2. Give the approved brief to the worker with a read-only startup handoff. Confirm the actual session ID, cwd and profile, then run `aidf session <id> --task <task> --attempt <n> --id <session> --cwd <cwd> --model <model> --reasoning <effort>`. Release the worker to write after registration succeeds. If the receipt is unavailable or mismatched, reconcile the reservation before allowing writes. To reuse a session, confirm it is idle and can adopt the assigned checkout, request `--reuse-session <session>` during reservation, and apply the same handoff.
@@ -32,7 +31,7 @@ When a decision changes approved functional scope, requirements, restrictions, s
 
 New increment templates select this strategy: one increment branch and one checkout for implementation, repairs, formatting, review and CI. `integrate` records the verified commit already on the increment branch; it does not merge or create a branch. If final CI fails after findings have passed, reopen the responsible task with the failed check as the reason and fix it here, not on a side branch. Explicitly requested publication is a Git operation on the verified SHA, not another implementation attempt.
 
-Use the same lifecycle and final candidate policy below, with the following changes to task attempts:
+Reserve with `task … start` or `fix-start`, confirm and register the actual session, cwd and profile with `session`, and run the assigned bound checks before `submit`. Use the final candidate procedure below for review and acceptance.
 
 - Give the initial worker the approved increment's `context_brief` once. Reserve one task at a time. When the helper returns `reuse_session`, verify the writer is idle, then continue that exact native session in the same `cwd`. Register the task before releasing writes; pass only the new task ID, approved inputs/checks, and any finding references. Do not fork, dispatch a new worker or create a worktree per task. Never allow two runtime writers.
 - Treat `submit` as the Git checkpoint. An `Implemented` dependency is available locally; take the next task without integration. Integrate the last checkpoint when `next` routes to it. Route fixes to the same worker, using the existing finding IDs, evidence rules, consultation limit and scope approvals. After the final review is blocked, an intermediate repair checkpoint may be integrated if needed for a separate approved scope decision.
