@@ -630,7 +630,7 @@ def _reserve_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: di
             **({"lean": True, "plan_contract_sha256": task["plan_contract_sha256"]} if lean else {}),
             "worker_commit": None, "result_ref": result_ref, "evidence_refs": [], "phase": "reserved",
             "reserved_at": now_iso(precise=True),
-            "finding_ids": [repair_id] if repair_id else list(task["outstanding_findings"]),
+            "finding_ids": list(repair.get("finding_ids", [repair_id])) if repair else list(task["outstanding_findings"]),
             "spawn": spawn, "reuse_session": reuse, "worker": task["worker"],
             "workstream": task["workstream"], "context_identities": rt["context_identities"],
         }
@@ -680,7 +680,7 @@ def _reserve_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: di
                 "findings": [f for f in review.get("findings", []) if f["id"] in attempt["finding_ids"]],
             }
     if repair:
-        review_context["repair"] = {"finding_id": repair_id, "spec": str(safe_join(pkg, repair["ref"])),
+        review_context["repair"] = {"finding_id": repair_id, "finding_ids": attempt["finding_ids"], "spec": str(safe_join(pkg, repair["ref"])),
                                     "responsibility": repair["tasks"][task_id]["responsibility"],
                                     "decision": repair["decision"], "approval_ref": repair["approval_ref"],
                                     "reproduction_task": repair["order"][0]}

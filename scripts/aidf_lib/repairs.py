@@ -15,6 +15,17 @@ def repair_for_task(state: dict, task_id: str) -> tuple[str | None, dict | None]
     return None, None
 
 
+def amendments_by_finding(state: dict) -> dict:
+    """Index shared scope by finding while keeping each verification command independent."""
+    result = {}
+    for primary, amendment in state["integration"].get("repair_amendments", {}).items():
+        for fid in amendment.get("finding_ids", [primary]):
+            procedure = (amendment["verification_command"] if fid == primary else
+                         amendment.get("verification_commands", {}).get(fid))
+            result[fid] = {**amendment, "primary": primary, "verification_command": procedure}
+    return result
+
+
 def added_repair_tasks(state: dict) -> set[str]:
     return {task_id for amendment in state["integration"].get("repair_amendments", {}).values()
             for task_id, part in amendment["tasks"].items() if part["new"]}
@@ -79,7 +90,7 @@ def amend(ctx, pkg, finding_id: str, spec: str | None, approval: str | None) -> 
     except (UnicodeError, yaml.YAMLError) as exc:
         raise AidfError("invalid YAML repair specification") from exc
     if not isinstance(data, dict) or set(data) - {
-            "decision", "tasks", "preserve_findings", "verification_command", "regression_scope"}:
+            "decision", "tasks", "finding_ids", "preserve_findings", "verification_command", "verification_commands", "regression_scope"}:
         raise AidfError("repair specification requires a decision and ordered tasks")
     if not _text(data.get("decision")) or not isinstance(data.get("tasks"), list) or not data["tasks"]:
         raise AidfError("repair specification requires a decision and ordered tasks")
@@ -91,12 +102,15 @@ def amend(ctx, pkg, finding_id: str, spec: str | None, approval: str | None) -> 
             packages.require_writer(ctx, state["execution_id"])
         manifest = packages.load_prepared_plan(ctx, pkg, "increment", state)
         _, finding = _finding(state, finding_id)
-        if finding_id not in integration_proof_missing(state):
-            raise AidfError("only an open blocking finding can be amended")
+        ids = data.get("finding_ids", [finding_id])
+        if (not isinstance(ids, list) or not all(_text(fid) for fid in ids) or finding_id not in ids
+                or len(ids) != len(set(ids)) or not set(ids) <= set(integration_proof_missing(state))):
+            raise AidfError("finding_ids must name distinct open blockers including the named finding")
+        findings = {fid: _finding(state, fid)[1] for fid in ids}
         integration = state["integration"]
         if packages._count_slots(state) or (integration["intent"] or {}).get("status") == "pending":
             raise AidfError("reconcile active assignments and pending integration before approving the repair")
-        if finding_id in integration.get("repair_amendments", {}):
+        if set(ids).intersection(amendments_by_finding(state)):
             raise AidfError("this finding already has an approved repair amendment")
         head = packages.increment_head(ctx, pkg, state)
         parts = {}
@@ -122,7 +136,7 @@ def amend(ctx, pkg, finding_id: str, spec: str | None, approval: str | None) -> 
                     or (existing and template != task_id) or task_id in parts):
                 raise AidfError("use an existing task or a new ID with an existing task in like", task=task_id)
             if existing:
-                others = set(existing["outstanding_findings"]) - {finding_id}
+                others = set(existing["outstanding_findings"]) - set(ids)
                 if (existing["phase"] not in ("integrated", "fix-needed")
                         or any(not _proof_on_candidate(ctx, state, other, head) for other in others)):
                     raise AidfError("repair task has unresolved implementation outside this finding", task=task_id)
@@ -147,10 +161,11 @@ def amend(ctx, pkg, finding_id: str, spec: str | None, approval: str | None) -> 
                 row_refs.add(row)
             elif "source_ref" in item:
                 raise AidfError("source_ref is only for new external Lean repair parts", task=task_id)
-        if finding["task_id"] not in parts:
-            raise AidfError("repair must include the original finding owner", task=finding["task_id"])
+        for fid, member in findings.items():
+            if member["task_id"] not in parts:
+                raise AidfError("repair must include the original finding owner", finding=fid, task=member["task_id"])
         preserve = data.get("preserve_findings", [])
-        others = set(integration["reviews"][-1]["blocking"]) - {finding_id}
+        others = set(integration["reviews"][-1]["blocking"]) - set(ids)
         if not isinstance(preserve, list) or not all(
                 isinstance(item, str) and item in others and _proof_on_candidate(ctx, state, item, head)
                 for item in preserve):
@@ -158,12 +173,16 @@ def amend(ctx, pkg, finding_id: str, spec: str | None, approval: str | None) -> 
         procedure = data.get("verification_command")
         if (not _text(procedure) if finding.get("verification") == "procedure" else procedure is not None):
             raise AidfError("provide verification_command only for a procedure finding")
+        commands = data.get("verification_commands", {})
+        secondary_procedures = {fid for fid in ids if fid != finding_id and findings[fid].get("verification") == "procedure"}
+        if not isinstance(commands, dict) or set(commands) != secondary_procedures or not all(_text(v) for v in commands.values()):
+            raise AidfError("verification_commands must provide one command per additional procedure finding")
         regression = data.get("regression_scope", [])
         if not isinstance(regression, list) or not all(valid_scope_path(path) for path in regression):
             raise AidfError("regression_scope must list safe regression-only paths or directory prefixes")
         ref = f"execution/repairs/approved-{finding_id}.yaml"
         checksum = sha256_bytes(raw)
-        amendment = {"ref": ref, "sha256": checksum, "approval_ref": approval, "decision": data["decision"],
+        amendment = {"finding_ids": ids, "verification_commands": commands, "ref": ref, "sha256": checksum, "approval_ref": approval, "decision": data["decision"],
                      "baseline": head, "history_offset": len(state["history"]), "tasks": parts, "order": list(parts),
                      "preserve_findings": list(dict.fromkeys(preserve)), "verification_command": procedure,
                      "regression_scope": regression}
@@ -190,5 +209,5 @@ def amend(ctx, pkg, finding_id: str, spec: str | None, approval: str | None) -> 
                     current["tasks"][task_id]["next_action"] = "fix-start"
             current["completion_snapshot"] = None
             refresh_resolution_status(current)
-            record(current, "finding-amend", finding=finding_id, approval_ref=approval, spec=ref, tasks=list(parts))
-    return {"ok": True, "finding": finding_id, "tasks": list(parts), "approved_spec": ref, "baseline": head}
+            record(current, "finding-amend", finding=finding_id, finding_ids=ids, approval_ref=approval, spec=ref, tasks=list(parts))
+    return {"ok": True, "finding": finding_id, "finding_ids": ids, "tasks": list(parts), "approved_spec": ref, "baseline": head}

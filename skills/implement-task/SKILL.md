@@ -55,5 +55,5 @@ result_ref: <result_ref>
 
 Use `blocked` with a brief `blockers` list for a missing requirement, unavailable tool or unresolved issue.
 
-If the brief contains `repair`, implement its approved responsibility. Suggested repair paths are advisory; the separate regression-only evidence boundary still applies. The first part records the red test before applying its fix. Each part verifies its assigned checks.
-The orchestrator runs the shared green command after every part has integrated.
+If the brief contains `repair`, implement its approved responsibility. Suggested repair paths are advisory; the separate regression-only evidence boundary still applies. The first part records red for each reproducible finding in `repair.finding_ids` before applying fixes. Each part verifies its assigned checks.
+After all parts integrate, the orchestrator records green separately for each finding ID.

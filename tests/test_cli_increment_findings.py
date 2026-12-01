@@ -128,7 +128,9 @@ class IncrementFindingTests(IncrementFixture, InstalledCliTestCase):
                   "consequence": "Result is incorrect", "expected": "Result is fixed"}
         first = {**detail, "id": "IR01-F01", "task_id": "T01", "verification": "procedure"}
         shared = {**detail, "id": "IR01-F02", "task_id": "T02"}
-        write_candidate_artifact(review, verdict="BLOCKED", findings=[first, shared])
+        related = [{**shared, "id": fid, "verification": "procedure"} for fid in ("IR01-F03", "IR01-F04")]
+        group = [shared["id"], *(member["id"] for member in related)]
+        write_candidate_artifact(review, verdict="BLOCKED", findings=[first, shared, *related])
         self.aidf("integration", execution, "fail")
 
         def submit(brief):
@@ -145,7 +147,7 @@ class IncrementFindingTests(IncrementFixture, InstalledCliTestCase):
         submit(first_fix)
         before = self.read_state(package)
         old_proof = before["integration"]["finding_proofs"]["IR01-F01"]
-        self.assertEqual(before["integration"]["outstanding_findings"], ["IR01-F02"])
+        self.assertEqual(before["integration"]["outstanding_findings"], group)
         spec = package / "repair.yaml"
         self.write_yaml(spec, {"decision": "Combine the three parts in the scoped read.",
                                "preserve_findings": ["IR01-F01"],
@@ -157,11 +159,17 @@ class IncrementFindingTests(IncrementFixture, InstalledCliTestCase):
                                ]})
         amendment = ("finding", execution, "IR01-F02", "amend", "--spec", "repair.yaml")
         self.aidf(*amendment, expected_code=1)
+        self.aidf(*amendment, "--approval-ref", "Single finding only", expected_code=1)
+        proposal = yaml.safe_load(spec.read_text())
+        proposal.update(finding_ids=group, verification_commands={"IR01-F03": "test -s src/adapter.txt",
+                                                                 "IR01-F04": "test -s src/ui.txt"})
+        self.write_yaml(spec, proposal)
         self.aidf("package", execution, "block", "--reason", "Repair crosses scopes", "--next-action", "approve repair")
         self.aidf(*amendment, "--approval-ref", "Director approved the three repair parts")
         self.aidf("package", execution, "resume")
         self.aidf("task", execution, "T01", "fix-start", expected_code=1)
         reproduction = self.reserve(execution, "T02", event="fix-start")
+        self.assertEqual(reproduction["finding_ids"], group)
         self.assertEqual(reproduction["scope"], ["src/repro.sh"])
         self.assertEqual(reproduction["repair"]["reproduction_task"], "T02")
         self.bind_worker(execution, reproduction, "shared-server")
@@ -183,6 +191,10 @@ class IncrementFindingTests(IncrementFixture, InstalledCliTestCase):
             submit(worker)
         self.aidf("package", execution, "await-acceptance", expected_code=1)
         self.aidf("finding", execution, "IR01-F02", "green")
+        self.aidf("finding", execution, "IR01-F03", "green")
+        self.assertEqual(self.read_state(package)["integration"]["outstanding_findings"], ["IR01-F04"])
+        self.aidf("package", execution, "await-acceptance", expected_code=1)
+        self.aidf("finding", execution, "IR01-F04", "green")
         self.aidf("integration", execution, "start", expected_code=1)
         state = self.read_state(package)
         self.assertEqual(state["plan_revision"], before["plan_revision"])

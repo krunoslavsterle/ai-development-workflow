@@ -81,6 +81,10 @@ For an interrupted Increment review, confirm any bound reviewer has stopped. Run
 
 ### Approved repair scope
 
+For one approved scope change covering several related blockers, include `finding_ids: [IR01-F01, IR01-F02, IR01-F03]` in the repair YAML. Include the finding named on the command and each original owner in `tasks`. Omit `finding_ids` for a single finding. A different unresolved blocker on a participating task still prevents the amendment. `preserve_findings` is only for previously verified findings outside the group.
+
+Each finding keeps its original proof type and ID. The first repair part records a separate `red` for each reproducible finding before submission; run `green` for **each** ID against the integrated candidate. For a procedure finding named on the command use `verification_command`; for additional procedure findings use `verification_commands: {IR01-F02: '<approved command>'}`. Approval is not evidence and one green does not close the group.
+
 After a final review is recorded, an open blocker can have a user-approved repair
 specification without changing the prepared plan or starting another review:
 

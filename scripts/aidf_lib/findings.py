@@ -5,7 +5,7 @@ from uuid import uuid4
 from . import gitops, packages
 from .common import AidfError, now_iso, safe_join
 from .manifest import owns_path
-from .repairs import preserved_findings
+from .repairs import amendments_by_finding, preserved_findings
 from .state import check_package_running, load_state, mutate, record, set_phase
 from .validation import _task_target, bound_validation_guard, integration_target, run_step
 
@@ -19,7 +19,7 @@ def integration_proof_missing(state: dict) -> list[str]:
     review = _final_review(state)
     integration = state["integration"]
     proofs = integration.get("finding_proofs", {})
-    amendments = integration.get("repair_amendments", {})
+    amendments = amendments_by_finding(state)
     preserved = preserved_findings(state)
     missing = []
     for finding_id in review.get("blocking", integration["outstanding_findings"]):
@@ -41,7 +41,7 @@ def refresh_resolution_status(state: dict) -> None:
         return
     missing = integration_proof_missing(state)
     state["integration"]["outstanding_findings"] = missing
-    amendments = state["integration"].get("repair_amendments", {})
+    amendments = amendments_by_finding(state)
     for task_id, task in state["tasks"].items():
         assigned = [f["id"] for f in review.get("findings", [])
                     if f["id"] in review["blocking"]
@@ -60,8 +60,8 @@ def attempt_proof_missing(state: dict, attempt: dict, head: str) -> list[str]:
         proof = proofs.get(finding_id, {})
         if proof.get("withdrawal"):
             continue
-        if attempt.get("repair_id") == finding_id:
-            amendment = state["integration"]["repair_amendments"][finding_id]
+        amendment = amendments_by_finding(state).get(finding_id)
+        if amendment and attempt.get("repair_id") == amendment["primary"]:
             red = proof.get("amendment_red", {})
             if not amendment["verification_command"] and (
                     red.get("status") != "failed"
@@ -90,7 +90,7 @@ def _consult_or_withdraw(ctx, pkg, state, review, finding, action, opts) -> dict
     if opts.get("session") != review["reviewer_session"] or not (opts.get("reference") or "").strip():
         raise AidfError("provide the original reviewer --session and a --reference to the consultation")
     task_id, finding_id = finding["task_id"], finding["id"]
-    amendment = state["integration"].get("repair_amendments", {}).get(finding_id)
+    amendment = amendments_by_finding(state).get(finding_id)
     if opts.get("task"):
         if action != "consult" or opts["task"] not in (amendment["tasks"] if amendment else {task_id}):
             raise AidfError("--task must name a participant in the finding consultation")
@@ -150,7 +150,7 @@ def _consult_or_withdraw(ctx, pkg, state, review, finding, action, opts) -> dict
 
 def _verification_setup(ctx, pkg, state, finding, action, opts):
     finding_id, task_id = finding["id"], finding["task_id"]
-    amendment = state["integration"].get("repair_amendments", {}).get(finding_id)
+    amendment = amendments_by_finding(state).get(finding_id)
     if amendment:
         return _amended_verification(ctx, pkg, state, finding_id, amendment, action, opts)
     attempt_id = opts.get("attempt")
@@ -213,7 +213,7 @@ def _amended_verification(ctx, pkg, state, finding_id, amendment, action, opts):
         target = _task_target(ctx, state, task_id, attempt_id)
         task = state["tasks"][task_id]
         attempt = next(a for a in task["attempt_history"] if a["attempt_id"] == attempt_id)
-        if attempt.get("repair_id") != finding_id or (
+        if attempt.get("repair_id") != amendment["primary"] or (
                 red.get("status") == "failed" and red.get("attempt_id") == attempt_id):
             raise AidfError("the first approved repair attempt may record its failing test only once")
         from .tasks import _attempt_diff
@@ -255,7 +255,7 @@ def finding_event(ctx, execution_id: str, finding_id: str, action: str, opts: di
     ref = f"execution/logs/{finding_id}-{stage}-{uuid4().hex}.log"
     log = safe_join(pkg, ref)
     step = {"name": finding_id, "run": command, "timeout_seconds": opts.get("timeout") or 1800}
-    amendment = state["integration"].get("repair_amendments", {}).get(finding_id)
+    amendment = amendments_by_finding(state).get(finding_id)
     proof_task = amendment["order"][0] if amendment else finding["task_id"]
     env = {"AIDF_COMMIT": target.commit, "AIDF_SNAPSHOT": target.snapshot,
            "AIDF_PLAN_REVISION": target.plan_revision, "AIDF_EXECUTION_ID": execution_id,
