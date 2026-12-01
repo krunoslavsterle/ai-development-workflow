@@ -11,7 +11,7 @@ the assigned result's sibling `<attempt>-logs/` directory. Put temporary command
 drafts under the package's `execution/scratch/` when they need to survive a turn. Confirm the brief matches the task
 and worktree. Read the full installed `.agents/skills/ponytail/SKILL.md` in that
 worktree. Read the specification, required context, and project skills assigned
-by the brief. Resolve project references in that worktree. Open optional context
+by the brief. The assigned skills are not an allowlist: use another relevant installed skill if the implementation calls for it, without revising the plan or seeking approval. The approved requirements and project gates still apply. Resolve project references in that worktree. Open optional context
 from the brief only to answer a concrete question. Follow project coding
 standards and verify the relevant code before changing it.
 
