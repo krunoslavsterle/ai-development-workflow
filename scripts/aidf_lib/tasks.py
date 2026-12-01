@@ -9,7 +9,7 @@ from . import framework_version, gitops
 from .common import AidfError, atomic_write_text, dump, now_iso, safe_join, sha256_file, split_front_matter
 from .config import REASONING_LEVELS, is_worker, model_profile
 from .models import check_spawn_receipt, spawn_parameters
-from .manifest import PROJECT_PREFIX, owns_path, resolve_ref, validate_manifest
+from .manifest import PROJECT_PREFIX, current_context_path, editable_project_context, owns_path, resolve_ref, validate_manifest
 from .packages import (
     Ctx, _git_common_dir, attempt_evidence_issues, check_slot_capacity, completion_issue, increment_head,
     integrated_attempt_issues, integration_guard, integration_review_issue, integration_validation_missing,
@@ -18,6 +18,7 @@ from .packages import (
     plan_issues, project_session_active, read_writer, require_state_revision, require_writer,
     slot_guard, validation_guard,
 )
+from .progress import transition as progress_transition
 from .review import (
     _bind_reviewer, _read_review_result, _require_independent_reviewer,
     _review_metadata, _was_reviewer, _worker_sessions,
@@ -81,17 +82,28 @@ def _worker_assignment(ctx: Ctx, state: dict, task_id: str, *, same_task: bool =
 
 def _deps_status(state: dict, task_id: str, manifest_resolved: dict | None) -> list[str]:
     deps = (manifest_resolved or {}).get(task_id, {}).get("depends_on", [])
-    terminal = "integrated" if state["mode"] == "increment" else "completed"
-    return [d for d in deps if state["tasks"].get(d, {}).get("phase") != terminal]
+    terminal = ("implemented", "integrated") if state.get("lean") else (
+        ("integrated",) if state["mode"] == "increment" else ("completed",))
+    return [d for d in deps if state["tasks"].get(d, {}).get("phase") not in terminal]
 
 
 def _task_paths(ctx: Ctx, pkg: Path, rt: dict) -> dict:
-    def rel(ref: str) -> str:
-        return ctx.rel(resolve_ref(ctx.root, pkg, ref, ctx.exec_root))
+    unavailable = []
+
+    def entries(refs: list[str]) -> list[str]:
+        paths = []
+        for ref in refs:
+            if path := current_context_path(ctx.root, pkg, ref, ctx.exec_root):
+                paths.append(ctx.rel(path))
+            else:
+                unavailable.append(ref)
+        return paths
+
     return {
-        "specification": rel(rt["specification"]),
-        "required_context": [rel(r) for r in rt["required_context"]],
-        "optional_context": [rel(r) for r in rt["optional_context"]],
+        "specification": ctx.rel(resolve_ref(ctx.root, pkg, rt["specification"], ctx.exec_root)),
+        "required_context": entries(rt["required_context"]),
+        "optional_context": entries(rt["optional_context"]),
+        **({"unavailable_project_context": unavailable} if unavailable else {}),
     }
 
 
@@ -118,6 +130,9 @@ def task_brief(ctx: Ctx, pkg: Path, mode: str, state: dict, rt: dict, task_id: s
         brief["skill"] = worker_skill
     if rt.get("scope"):
         brief["scope"] = rt["scope"]
+        brief["scope_is_advisory"] = True
+    if rt.get("read_only"):
+        brief["read_only"] = True
     return brief
 
 
@@ -212,6 +227,22 @@ def _next_increment(ctx: Ctx, pkg: Path, state: dict, manifest: dict, show_all: 
         return {**out, "next": [recovery] if show_all else recovery}
     if all(task["phase"] == "integrated" for task in state["tasks"].values()):
         return {**out, **_next_increment_package(ctx, pkg, state, manifest)}
+    lean = state.get("lean")
+    if lean:
+        worker = lean["worker"] or {}
+        tasks = state["tasks"]
+        active = next((tid for tid in state["task_order"] if tasks[tid]["phase"] in
+                       ("reserved", "running", "blocked")), None)
+        if active:
+            task = tasks[active]
+            entry = {"task": active, "phase": task["phase"], "attempt": task["current_attempt"],
+                     "action": {"reserved": "reconcile-session", "running": "submit", "blocked": "unblock"}[task["phase"]],
+                     "session_id": worker.get("session_id"), "blocker": task["blocker"]}
+            return {**out, "next": [entry] if show_all else entry}
+        if all(t["phase"] in ("implemented", "integrated") for t in tasks.values()):
+            task_id, number = worker["checkpoint"]
+            entry = {"task": task_id, "attempt": number, "action": "integrate"}
+            return {**out, "next": [entry] if show_all else entry}
     actionable, waiting = [], []
     for task_id in state["task_order"]:
         task = state["tasks"][task_id]
@@ -225,6 +256,12 @@ def _next_increment(ctx: Ctx, pkg: Path, state: dict, manifest: dict, show_all: 
             entry.update(action="fix-start" if phase == "fix-needed" else "start",
                          worker=task["worker"], reasoning=task["reasoning"],
                          base_commit=state["integration"]["commit"])
+            if lean:
+                entry.update(base_commit=worker.get("head", entry["base_commit"]), reuse_session=worker.get("session_id"))
+                actionable.append(entry)
+                break
+        elif lean:
+            continue
         elif phase in ("reserved", "running", "implemented", "blocked"):
             entry.update(action={"reserved": "reconcile-session", "running": "submit",
                                  "implemented": "integrate", "blocked": "unblock"}[phase])
@@ -270,6 +307,8 @@ def _next_increment_package(ctx: Ctx, pkg: Path, state: dict, manifest: dict) ->
     pending = pending_sync_ids(state)
     if pending:
         return {"action": "sync", "pending_sync": pending}
+    if session := (state.get("lean", {}).get("worker") or {}).get("session_id"):
+        return {"action": "close-worker-session", "session_id": session}
     return {"action": "closeout"}
 
 
@@ -452,7 +491,9 @@ def _current_attempt(state: dict, task_id: str, number: int | None = None) -> di
     if not current or (number is not None and current != number):
         raise AidfError(f"stale or missing attempt for {task_id}", attempt=number, current_attempt=current)
     attempt = next(a for a in task["attempt_history"] if a["attempt_id"] == current)
-    if attempt["plan_revision"] != state["plan_revision"]:
+    if attempt["plan_revision"] != state["plan_revision"] and not (
+            state.get("lean") and attempt["phase"] in ("implemented", "integrated")
+            and attempt.get("plan_contract_sha256") == task["plan_contract_sha256"]):
         raise AidfError(f"attempt {current} belongs to a different plan revision")
     return attempt
 
@@ -463,8 +504,8 @@ def _require_attempt(state: dict, task_id: str, number: int | None) -> dict:
     return _current_attempt(state, task_id, number)
 
 
-def _attempt_path(pkg: Path, task_id: str, number: int) -> Path:
-    return safe_join(pkg, f"execution/worktrees/{task_id}-{number}")
+def _attempt_path(pkg: Path, task_id: str, number: int, *, lean: bool = False) -> Path:
+    return safe_join(pkg, "execution/worktrees/worker" if lean else f"execution/worktrees/{task_id}-{number}")
 
 
 def _attempt_result_path(task_id: str, number: int) -> str:
@@ -476,7 +517,17 @@ def _handed_off_inputs(ctx: Ctx, pkg: Path, root: Path, state: dict, task_id: st
     exec_root = root / ctx.exec_root.relative_to(ctx.root)
     def resolve(ref: str) -> Path:
         return resolve_ref(root, pkg, ref, exec_root)
+    available = {}
+    unavailable = []
     for ref, expected in rt["context_identities"].items():
+        # Project source references are entrypoints, not immutable worker inputs.
+        # Keep package documents and skill procedures pinned to the approved revision.
+        if editable_project_context(ref) and ref not in rt.get("pinned_context", []):
+            if path := current_context_path(root, pkg, ref, exec_root):
+                available[ref] = str(path)
+            else:
+                unavailable.append(ref)
+            continue
         path = resolve(ref)
         if not path.is_file() or path.is_symlink():
             raise AidfError("approved input is missing or not a regular file", reference=ref, path=str(path))
@@ -488,16 +539,18 @@ def _handed_off_inputs(ctx: Ctx, pkg: Path, root: Path, state: dict, task_id: st
         if actual != expected:
             raise AidfError("approved input identity differs in assigned checkout",
                             reference=ref, expected=expected, actual=actual, path=str(path))
+        available[ref] = str(path)
     spec = resolve(rt["specification"])
     if not spec.is_file() or sha256_file(spec) != task["spec_sha256"]:
         raise AidfError("approved specification changed", path=str(spec))
     return {
         "specification": str(spec), "spec_sha256": task["spec_sha256"],
-        "required_context": [str(resolve(ref)) for ref in rt["required_context"]],
-        "optional_context": [str(resolve(ref)) for ref in rt["optional_context"] if ref in rt["context_identities"]],
+        "required_context": [available[ref] for ref in rt["required_context"] if ref in available],
+        "optional_context": [available[ref] for ref in rt["optional_context"] if ref in available],
         "context_identities": rt["context_identities"],
+        **({"unavailable_project_context": unavailable} if unavailable else {}),
         "skills": [{**skill, "path": str(resolve(PROJECT_PREFIX + skill["path"]))} for skill in rt["skills"]],
-        "checks": rt["checks"], "scope": rt["scope"],
+        "checks": rt["checks"], "scope": rt["scope"], "scope_is_advisory": True, "read_only": rt["read_only"],
         "write_e2e_tests": ctx.cfg["workflow"]["write_e2e_tests"],
     }
 
@@ -509,6 +562,10 @@ def _reserve_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: di
     repair_id, repair = repair_for_task(observed, task_id)
     check_package_running(observed, event)
     spawn = spawn_parameters(ctx, task["worker"], task["reasoning"])
+    lean = observed.get("lean")
+    worker = lean["worker"] if lean else None
+    if worker and spawn != worker["spawn"]:
+        raise AidfError("configured worker profile differs from the original Lean assignment")
     if task["phase"] == "reserved":
         attempt = _current_attempt(observed, task_id)
         reserved_now = False
@@ -530,7 +587,16 @@ def _reserve_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: di
         if intent and intent["status"] == "pending":
             raise AidfError("reconcile pending integration before starting from its HEAD")
         reuse = opts.get("reuse_session")
-        if reuse:
+        if lean:
+            if any(a["phase"] in ("running", "reserved", "blocked") or a.get("writer_unconfirmed")
+                   for t in observed["tasks"].values() for a in t["attempt_history"]
+                   if a["attempt_id"] == t["current_attempt"]):
+                raise AidfError("reconcile the current Lean task before assigning another one")
+            assigned = worker.get("session_id") if worker else None
+            if reuse and reuse != assigned:
+                raise AidfError("Lean must continue the assigned worker session", session_id=assigned)
+            reuse = assigned
+        elif reuse:
             compatible = any(
                 prior.get("session_id") == reuse and not prior.get("session_closed")
                 and prior["phase"] in ("implemented", "integrated")
@@ -546,14 +612,22 @@ def _reserve_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: di
         check_slot_capacity(ctx, observed, runtime_limit=opts.get("runtime_limit"),
                             open_sessions=opts.get("open_sessions"), reuse=bool(reuse))
         base = increment_head(ctx, pkg, observed)
-        _handed_off_inputs(ctx, pkg, integration_worktree(pkg), observed, task_id, rt)
         number = max((a["attempt_id"] for a in task["attempt_history"]), default=0) + 1
+        path = _attempt_path(pkg, task_id, number, lean=bool(lean))
+        branch = f"aidf/{observed['execution_id']}/{('worker' if lean else f'{task_id}/{number}')}"
+        if worker:
+            base = worker["head"]
+            _, head = _attempt_checkout(ctx, pkg, {"task_id": task_id, "attempt_id": number,
+                "lean": True, "worktree": str(path), "branch": branch, "base_commit": base})
+            if head != base:
+                raise AidfError("Lean checkout has commits beyond its last checkpoint; preserve and inspect them")
+        _handed_off_inputs(ctx, pkg, path if worker else integration_worktree(pkg), observed, task_id, rt)
         result_ref = _attempt_result_path(task_id, number)
         attempt = {
             "execution_id": observed["execution_id"], "task_id": task_id, "attempt_id": number,
             "plan_revision": observed["plan_revision"], "base_commit": base,
-            "branch": f"aidf/{observed['execution_id']}/{task_id}/{number}",
-            "worktree": str(_attempt_path(pkg, task_id, number)), "session_id": None,
+            "branch": branch, "worktree": str(path), "session_id": None,
+            **({"lean": True, "plan_contract_sha256": task["plan_contract_sha256"]} if lean else {}),
             "worker_commit": None, "result_ref": result_ref, "evidence_refs": [], "phase": "reserved",
             "reserved_at": now_iso(precise=True),
             "finding_ids": [repair_id] if repair_id else list(task["outstanding_findings"]),
@@ -568,6 +642,9 @@ def _reserve_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: di
             counter = "fix" if task["phase"] == "fix-needed" else "implementation"
             if review_fix and counter == "fix":
                 task["attempts"]["max_fix"] = max(task["attempts"]["max_fix"], task["attempts"]["fix"] + 1)
+            if lean and not worker:
+                state["lean"]["worker"] = {"head": base, "branch": branch, "worktree": str(path),
+                                           "spawn": spawn, "workstream": task["workstream"], "session_id": None}
             task["attempts"][counter] += 1
             task["attempt_history"].append(attempt)
             task.update(current_attempt=number, worker_session=None, start_snapshot=base,
@@ -577,13 +654,15 @@ def _reserve_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: di
             task["next_action"] = next_action_for(task)
         reserved_now = True
     number = attempt["attempt_id"]
-    root = _attempt_path(pkg, task_id, number)
+    root = _attempt_path(pkg, task_id, number, lean=bool(lean))
     if str(root) != attempt["worktree"]:
         raise AidfError("reserved worktree path does not match the package")
     result_path = safe_join(pkg, attempt["result_ref"])
     if reserved_now and result_path.exists():
         raise AidfError("reserved result path already contains an artifact", result_ref=str(result_path))
-    if reserved_now or not root.exists():
+    if (reserved_now and not worker) or not root.exists():
+        if worker and "model" in worker:
+            raise AidfError("Lean checkout is missing; restore it before resuming the assignment")
         gitops.ensure_worktree(ctx.root, path=root, branch=attempt["branch"], base_commit=attempt["base_commit"])
     else:
         _attempt_checkout(ctx, pkg, attempt, clean=False)
@@ -613,11 +692,13 @@ def _reserve_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: di
         "spawn": attempt["spawn"], "reuse_session": attempt.get("reuse_session"), "reserved_now": reserved_now,
         "requires_runtime_reconciliation": not reserved_now, "finding_ids": attempt["finding_ids"],
         **inputs, **review_context,
+        **({"assignment": observed["execution_id"], "context_brief": str(pkg / "implementation-plan.md")}
+           if lean else {}),
     }
 
 
 def _attempt_checkout(ctx: Ctx, pkg: Path, attempt: dict, *, clean: bool = True) -> tuple[Path, str]:
-    root = _attempt_path(pkg, attempt["task_id"], attempt["attempt_id"])
+    root = _attempt_path(pkg, attempt["task_id"], attempt["attempt_id"], lean=bool(attempt.get("lean")))
     if str(root) != attempt["worktree"] or not root.is_dir():
         raise AidfError("attempt worktree missing or mismatched", worktree=str(root))
     head = gitops.head_commit(root)
@@ -632,21 +713,32 @@ def _attempt_checkout(ctx: Ctx, pkg: Path, attempt: dict, *, clean: bool = True)
     return root, head
 
 
-def _attempt_diff(root: Path, base: str, head: str, rt: dict) -> list[str]:
+def _attempt_diff(root: Path, base: str, head: str) -> list[str]:
     commits = gitops.git(root, "rev-list", "--parents", f"{base}..{head}").splitlines()
     changed = set()
     for line in commits:
         commit, *parents = line.split()
         for parent in parents:
             changed.update(item["path"] for item in gitops.changed_files(root, parent, commit))
-    outside = sorted(path for path in changed if not any(owns_path(scope, path) for scope in rt["scope"]))
-    if outside or (changed and rt["read_only"]):
-        raise AidfError("attempt contains changes outside the approved task scope", paths=outside or sorted(changed))
     return sorted(changed)
+
+
+def _check_worker_changes(ctx: Ctx, changed: list[str], *, read_only: bool = False) -> None:
+    if read_only and changed:
+        raise AidfError("read-only tasks cannot change repository files", paths=changed)
+    # The framework owns its installed policy and evidence workspace, independently
+    # of whether the planner suggested any paths in the task brief.
+    protected = (".ai-framework", ctx.rel(ctx.exec_root).rstrip("/"))
+    outside = [path for path in changed if any(path == p or path.startswith(p + "/") for p in protected)]
+    if outside:
+        raise AidfError("worker changes include protected framework or execution files", paths=outside)
 
 
 def _submit_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: dict, opts: dict) -> dict:
     attempt = _require_attempt(observed, task_id, opts.get("attempt"))
+    if attempt.get("lean") and attempt["phase"] in ("implemented", "integrated"):
+        return {"task": task_id, "phase": attempt["phase"], "attempt": attempt["attempt_id"],
+                "worker_commit": attempt["worker_commit"]}
     root, head = _attempt_checkout(ctx, pkg, attempt)
     if attempt["phase"] in ("implemented", "integrated"):
         if head != attempt["worker_commit"]:
@@ -671,7 +763,8 @@ def _submit_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: dic
         raise AidfError("result front matter does not match the reserved attempt and worker commit",
                         result_ref=str(result), expected=identity)
     result_sha = sha256_file(result)
-    changed = _attempt_diff(root, attempt["base_commit"], head, rt)
+    changed = _attempt_diff(root, attempt["base_commit"], head)
+    _check_worker_changes(ctx, changed, read_only=rt["read_only"])
     if attempt.get("repair_id") and not changed:
         raise AidfError("an approved repair part requires a committed change")
     tree = gitops.git(root, "rev-parse", f"{head}^{{tree}}").strip()
@@ -695,12 +788,16 @@ def _submit_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: dic
         set_phase(state, task_id, task, "implemented", "submit", attempt_id=attempt["attempt_id"],
                   worker_commit=head, session=attempt["session_id"])
         task["next_action"] = next_action_for(task)
+        if lean := state.get("lean"):
+            lean["worker"].update(head=head, checkpoint=[task_id, attempt["attempt_id"]])
+            progress_transition(state, task_id, "implemented", head)
+            task["next_action"] = "next Lean task or integrate the increment"
     return {"task": task_id, "phase": "implemented", "attempt": attempt["attempt_id"],
             "worker_commit": head, "tree": tree, "result_ref": str(result), "evidence_refs": refs}
 
 
 def _finish_intent(ctx: Ctx, pkg: Path, intent: dict) -> dict:
-    root = _attempt_path(pkg, intent["task_id"], intent["attempt_id"])
+    root = _attempt_path(pkg, intent["task_id"], intent["attempt_id"], lean=bool(intent.get("lean")))
     with bound_validation_guard(pkg, root):
         current = load_state(pkg)
         if current["integration"]["intent"] != intent:
@@ -721,7 +818,10 @@ def _inspect_intent(ctx: Ctx, pkg: Path, state: dict) -> tuple[Path, str]:
     tree = gitops.git(ctx.root, "rev-parse", f"{candidate}^{{tree}}").strip()
     if tree != intent["candidate_tree"]:
         raise AidfError("stored integration candidate tree differs from the Git object")
-    inspection = gitops.inspect_merge(root, branch=intent["branch"], before=intent["before"], candidate_commit=candidate)
+    if bool(intent.get("lean")) != bool(state.get("lean")):
+        raise AidfError("integration intent differs from the prepared execution strategy")
+    inspection = gitops.inspect_merge(root, branch=intent["branch"], before=intent["before"],
+                                      candidate_commit=candidate, fast_forward=bool(state.get("lean")))
     if inspection == "diverged":
         raise AidfError("integration HEAD diverged; preserve and inspect the worktree", worktree=str(root),
                         expected_before=intent["before"], expected_candidate=candidate, actual=gitops.head_commit(root))
@@ -729,7 +829,7 @@ def _inspect_intent(ctx: Ctx, pkg: Path, state: dict) -> tuple[Path, str]:
     if dirty:
         raise AidfError("integration worktree contains local changes", worktree=str(root), changes=dirty)
     parents = gitops.git(ctx.root, "rev-list", "--parents", "-n", "1", candidate).split()[1:]
-    if parents != [intent["before"], intent["worker_commit"]]:
+    if not state.get("lean") and parents != [intent["before"], intent["worker_commit"]]:
         raise AidfError("stored integration candidate does not match the recorded ancestry")
     return root, inspection
 
@@ -741,7 +841,12 @@ def _apply_intent(ctx: Ctx, pkg: Path, observed: dict) -> dict:
     tree = intent["candidate_tree"]
     task_id = intent["task_id"]
     number = intent["attempt_id"]
-    if inspection == "pending":
+    lean = observed.get("lean")
+    if lean:
+        covered = _lean_integration_tasks(ctx, pkg, observed, task_id, number, intent["before"])
+        if candidate != lean["worker"]["head"] or candidate != intent["worker_commit"]:
+            raise AidfError("Lean candidate differs from the last checkpoint")
+    elif inspection == "pending":
         attempt = _current_attempt(observed, task_id, number)
         worker_root, head = _attempt_checkout(ctx, pkg, attempt)
         if head != intent["worker_commit"]:
@@ -752,24 +857,26 @@ def _apply_intent(ctx: Ctx, pkg: Path, observed: dict) -> dict:
         if unmet:
             raise AidfError("attempt checks are not satisfied", unmet=unmet,
                             next_action="rerun the checks or use task block --cancel-intent for this attempt")
-    gitops.advance_integration(root, branch=intent["branch"], before=intent["before"], candidate_commit=candidate)
+    gitops.advance_integration(root, branch=intent["branch"], before=intent["before"],
+                               candidate_commit=candidate, fast_forward=bool(lean))
     with mutate(pkg) as state:
         integration = state["integration"]
         if integration["intent"] != intent or state["plan_revision"] != intent["plan_revision"]:
             raise AidfError("integration intent changed before checkpoint; preserve the checkout and inspect state")
-        task = state["tasks"][task_id]
-        attempt = _current_attempt(state, task_id, number)
-        attempt.update(phase="integrated", integration_commit=candidate, integration_tree=tree)
-        task.update(integration_commit=candidate, integration_tree=tree, completed_at=now_iso(precise=True))
+        for tid in (covered if lean else [task_id]):
+            task = state["tasks"][tid]
+            attempt = _current_attempt(state, tid)
+            attempt.update(phase="integrated", integration_commit=candidate, integration_tree=tree)
+            task.update(integration_commit=candidate, integration_tree=tree,
+                        completed_at=None if lean else now_iso(precise=True))
+            set_phase(state, tid, task, "integrated", "integrate", attempt_id=attempt["attempt_id"], commit=candidate,
+                      tree=tree, worker_commit=attempt["worker_commit"])
+            task["next_action"] = next_action_for(task)
         integration.update(commit=candidate, tree=tree, intent={**intent, "status": "applied"})
-        state["completion_snapshot"] = candidate if all(
-            tid == task_id or entry["phase"] == "integrated" for tid, entry in state["tasks"].items()
-        ) else None
+        state["completion_snapshot"] = candidate if all(entry["phase"] == "integrated"
+                                                       for entry in state["tasks"].values()) else None
         state["acceptance"].update(ref=None, manual_checks=[], at=None, snapshot=None, review_id=None,
                                    commit=None, tree=None, plan_revision=None, evidence_refs=[])
-        set_phase(state, task_id, task, "integrated", "integrate", attempt_id=number, commit=candidate,
-                  tree=tree, worker_commit=intent["worker_commit"])
-        task["next_action"] = next_action_for(task)
         from .findings import refresh_resolution_status
         refresh_resolution_status(state)
     return {"task": task_id, "phase": "integrated", "attempt": number, "commit": candidate, "tree": tree,
@@ -788,11 +895,49 @@ def _integrate_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: 
         return {"task": task_id, "phase": "integrated", "attempt": attempt["attempt_id"],
                 "commit": attempt["integration_commit"], "tree": attempt["integration_tree"],
                 "worker_commit": attempt["worker_commit"]}
-    root = _attempt_path(pkg, task_id, attempt["attempt_id"])
+    root = _attempt_path(pkg, task_id, attempt["attempt_id"], lean=bool(attempt.get("lean")))
     with bound_validation_guard(pkg, root):
         current = load_state(pkg)
         intended = _prepare_attempt_merge(ctx, pkg, current, task_id, rt, attempt["attempt_id"])
     return _finish_intent(ctx, pkg, intended)
+
+
+def _lean_integration_tasks(ctx: Ctx, pkg: Path, state: dict, task_id: str, number: int, before: str) -> list[str]:
+    worker = state["lean"]["worker"]
+    reviews = state["integration"]["reviews"]
+    final_blocked = bool(reviews and reviews[-1].get("final") and reviews[-1]["verdict"] == "BLOCKED")
+    allowed = ("implemented", "integrated", "fix-needed", "pending") if final_blocked else ("implemented", "integrated")
+    if worker["checkpoint"] != [task_id, number] or any(t["phase"] not in allowed for t in state["tasks"].values()):
+        raise AidfError("Lean integrates only the latest checkpoint, with all initial tasks finished and no live attempt")
+    root, head = _attempt_checkout(ctx, pkg, _current_attempt(state, task_id, number))
+    if head != worker["head"]:
+        raise AidfError("Lean checkout changed after the last checkpoint", head=head)
+    routes = load_prepared_plan(ctx, pkg, "increment", state)["_resolved"]
+    chain = {}
+    for tid, task in state["tasks"].items():
+        if task["phase"] != "implemented":
+            continue
+        attempt = _current_attempt(state, tid)
+        base, commit = attempt["base_commit"], attempt["worker_commit"]
+        if base in chain or base == commit or not gitops.is_ancestor(root, base, commit):
+            raise AidfError("Lean task checkpoints do not form one integration chain", task=tid)
+        if not gitops.is_ancestor(root, commit, head):
+            raise AidfError("Lean checkpoint is absent from the candidate", task=tid)
+        result = safe_join(pkg, attempt["result_ref"])
+        if not result.is_file() or sha256_file(result) != attempt["result_sha256"]:
+            raise AidfError("submitted result changed after submit", result_ref=str(result))
+        _check_worker_changes(ctx, _attempt_diff(root, base, commit), read_only=routes[tid]["read_only"])
+        tree = gitops.git(root, "rev-parse", f"{commit}^{{tree}}").strip()
+        if unmet := attempt_evidence_issues(ctx, task, routes[tid], attempt, commit, tree):
+            raise AidfError("attempt checks are not satisfied", task=tid, unmet=unmet)
+        chain[base] = (tid, commit)
+    covered = []
+    while before in chain:
+        tid, before = chain.pop(before)
+        covered.append(tid)
+    if chain or before != head:
+        raise AidfError("Lean checkpoints do not cover the candidate from its integration base")
+    return covered
 
 
 def _prepare_attempt_merge(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt: dict, number: int) -> dict:
@@ -802,13 +947,17 @@ def _prepare_attempt_merge(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt
     attempt = _current_attempt(observed, task_id, number)
     before = increment_head(ctx, pkg, observed)
     worker = attempt["worker_commit"]
+    if observed.get("lean"):
+        _lean_integration_tasks(ctx, pkg, observed, task_id, number, before)
+        return _save_integration_intent(pkg, observed, attempt, before, worker,
+                                        gitops.git(ctx.root, "rev-parse", f"{worker}^{{tree}}").strip())
     root, head = _attempt_checkout(ctx, pkg, attempt)
     if head != worker:
         raise AidfError("worker HEAD changed after submit", expected=worker, head=head, worktree=str(root))
     result = safe_join(pkg, attempt["result_ref"])
     if not result.is_file() or sha256_file(result) != attempt.get("result_sha256"):
         raise AidfError("submitted result changed after submit", result_ref=str(result))
-    _attempt_diff(root, attempt["base_commit"], worker, rt)
+    _check_worker_changes(ctx, _attempt_diff(root, attempt["base_commit"], worker), read_only=rt["read_only"])
     worker_tree = gitops.git(root, "rev-parse", f"{worker}^{{tree}}").strip()
     unmet = attempt_evidence_issues(ctx, task, rt, attempt, worker, worker_tree)
     if unmet:
@@ -823,11 +972,15 @@ def _prepare_attempt_merge(ctx: Ctx, pkg: Path, observed: dict, task_id: str, rt
                                        "next_action": "block this attempt and reconcile its worker before retrying"}) from exc
     tree = gitops.git(ctx.root, "rev-parse", f"{candidate}^{{tree}}").strip()
     changes = [item["path"] for item in gitops.changed_files(ctx.root, before, candidate)]
-    outside = [path for path in changes if not any(owns_path(scope, path) for scope in rt["scope"])]
-    if outside or (changes and rt["read_only"]):
-        raise AidfError("merge candidate changes paths outside the approved task scope",
-                        paths=outside or changes, candidate_commit=candidate)
+    _check_worker_changes(ctx, changes, read_only=rt["read_only"])
+    return _save_integration_intent(pkg, observed, attempt, before, candidate, tree)
+
+
+def _save_integration_intent(pkg: Path, observed: dict, attempt: dict, before: str,
+                             candidate: str, tree: str) -> dict:
+    task_id, worker = attempt["task_id"], attempt["worker_commit"]
     intent = {
+        **({"lean": True, "checkpoint_plan_revision": attempt["plan_revision"]} if observed.get("lean") else {}),
         "task_id": task_id, "attempt_id": attempt["attempt_id"], "plan_revision": observed["plan_revision"],
         "branch": observed["integration"]["branch"], "before": before, "worker_commit": worker,
         "candidate_commit": candidate, "candidate_tree": tree, "status": "pending",
@@ -847,6 +1000,9 @@ def _block_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, event: s
     stopped = opts.get("writer_stopped", False)
     if event == "unblock" and attempt and attempt.get("writer_unconfirmed") and not stopped:
         raise AidfError("verify the previous session stopped writing, then repeat with --writer-stopped")
+    lean = observed.get("lean")
+    if lean and event == "block" and task["phase"] not in ("running", "reserved"):
+        raise AidfError("use package block to preserve Lean checkpoints or pause between tasks")
     if event == "block" and (not opts.get("reason") or not opts.get("next_action")):
         raise AidfError("block requires --reason and --next-action")
     intent = observed["integration"]["intent"]
@@ -892,7 +1048,18 @@ def _block_increment(ctx: Ctx, pkg: Path, observed: dict, task_id: str, event: s
                 if stopped:
                     current["stopped_at"] = now_iso(precise=True)
             task["blocker"] = None
-            target = "fix-needed" if task["integration_commit"] else "pending"
+            if lean and attempt:
+                worker = state["lean"]["worker"]
+                previous = worker["session_id"] or current.get("reuse_session")
+                if previous:
+                    state["sessions"]["workstreams"][worker["workstream"]]["status"] = "closed"
+                    record(state, "session-close", task_id, session=previous, reason="writer stopped for recovery")
+                worker["session_id"] = None
+                current.update(phase="reserved", reuse_session=None, session_id=None)
+                task["worker_session"] = None
+                target = "reserved"
+            else:
+                target = "fix-needed" if task["integration_commit"] else "pending"
         set_phase(state, task_id, task, target, event, attempt_id=task["current_attempt"],
                   cause=opts.get("reason"), writer_stopped=stopped)
         task["next_action"] = next_action_for(task)
@@ -919,20 +1086,22 @@ def _increment_task_event(ctx: Ctx, pkg: Path, execution_id: str, task_ids: list
             # A stale plan can still stop and reconcile work already assigned under it.
             if opts.get("cancel_intent"):
                 attempt = _require_attempt(observed, task_id, opts.get("attempt"))
-                root = _attempt_path(pkg, task_id, attempt["attempt_id"])
+                root = _attempt_path(pkg, task_id, attempt["attempt_id"], lean=bool(attempt.get("lean")))
                 with bound_validation_guard(pkg, root):
                     result = _block_increment(ctx, pkg, load_state(pkg), task_id, event, opts)
             else:
                 result = _block_increment(ctx, pkg, observed, task_id, event, opts)
             return {"ok": True, "execution_id": execution_id, **result}
         require_writer(ctx, execution_id)
+        if observed.get("lean", {}).get("accepted_at") and event not in ("submit", "integrate"):
+            raise AidfError("Lean acceptance is finalized; finish synchronization and closeout")
         manifest = load_prepared_plan(ctx, pkg, "increment", observed)
         rt = manifest["_resolved"][task_id]
         if event in ("start", "fix-start"):
             result = _reserve_increment(ctx, pkg, observed, task_id, rt, manifest, event, opts)
         elif event == "submit":
             attempt = _require_attempt(observed, task_id, opts.get("attempt"))
-            root = _attempt_path(pkg, task_id, attempt["attempt_id"])
+            root = _attempt_path(pkg, task_id, attempt["attempt_id"], lean=bool(attempt.get("lean")))
             with bound_validation_guard(pkg, root):
                 result = _submit_increment(ctx, pkg, load_state(pkg), task_id, rt, opts)
         elif event == "integrate":
@@ -1022,11 +1191,8 @@ def _submit(ctx, pkg, mode, state, task_id, task, resolved, current, opts, task_
     base = task["start_snapshot"]
     changes = gitops.changed_files(ctx.root, base, current) if base else []
     scope = resolved[task_id].get("scope") or []
-    check_scope = mode == "increment" or bool(scope)
-    outside = [c["path"] for c in changes
-               if check_scope and not any(owns_path(entry, c["path"]) for entry in scope)]
-    if outside and mode == "increment":
-        raise AidfError(f"task {task_id} changed files outside its approved scope", outside_scope=outside)
+    _check_worker_changes(ctx, [c["path"] for c in changes], read_only=resolved[task_id]["read_only"])
+    outside = [c["path"] for c in changes if scope and not any(owns_path(entry, c["path"]) for entry in scope)]
     task["touched_files"] = sorted({*task["touched_files"], *(c["path"] for c in changes)})
     task["current_snapshot"] = current
     task["result_ref"] = ref
@@ -1037,7 +1203,7 @@ def _submit(ctx, pkg, mode, state, task_id, task, resolved, current, opts, task_
     if not changes:
         out["warning"] = "no file changes since the task started"
     if outside:
-        out["outside_scope"] = outside
+        out["outside_suggested_paths"] = outside
     return out
 
 
@@ -1342,6 +1508,13 @@ def _bind_increment_worker(ctx: Ctx, pkg: Path, execution_id: str, task_id: str 
         load_prepared_plan(ctx, pkg, "increment", observed)
         task_id = _resolve_task_id(observed, task_id)
         attempt = _require_attempt(observed, task_id, number)
+        lean = observed.get("lean")
+        worker = lean["worker"] if lean else None
+        if lean and (not (model or "").strip() or not (reasoning or "").strip()):
+            raise AidfError("Lean requires the runtime-confirmed actual model and reasoning")
+        if worker and ((worker.get("session_id") and worker["session_id"] != session_id)
+                       or ("model" in worker and (worker["model"], worker["reasoning"]) != (model, reasoning))):
+            raise AidfError("Lean registration must preserve the assigned session and actual worker profile")
         if attempt["phase"] == "running" and attempt["session_id"] == session_id:
             return {"ok": True, "task": task_id, "role": "worker", "session_id": session_id, "attempt": number}
         if attempt["phase"] != "reserved":
@@ -1354,7 +1527,10 @@ def _bind_increment_worker(ctx: Ctx, pkg: Path, execution_id: str, task_id: str 
         if attempt.get("reuse_session") and attempt["reuse_session"] != session_id:
             raise AidfError("reported session differs from the reserved idle session")
         check_spawn_receipt(attempt["spawn"], model, reasoning)
-        if project_session_active(ctx, session_id, exclude_attempt=attempt) or _was_reviewer(observed, task_id, session_id):
+        if project_session_active(ctx, session_id, exclude_attempt=attempt,
+                                  allow_idle_lean_owner=execution_id if lean else None) or any(
+            _was_reviewer(observed, tid, session_id) for tid in (observed["tasks"] if lean else [task_id])
+        ):
             raise AidfError("session is already assigned or cannot serve as this worker")
         with mutate(pkg) as state:
             require_state_revision(state, observed)
@@ -1373,12 +1549,16 @@ def _bind_increment_worker(ctx: Ctx, pkg: Path, execution_id: str, task_id: str 
             }
             set_phase(state, task_id, task, "running", "register-worker", attempt_id=number, session=session_id)
             task["next_action"] = next_action_for(task)
+            if lean:
+                state["lean"]["worker"].update(session_id=session_id, model=model, reasoning=reasoning)
+                progress_transition(state, task_id, "active", (task.get("progress") or {}).get("commit"))
     return {"ok": True, "task": task_id, "role": "worker", "session_id": session_id, "attempt": number}
 
 
 def set_session(ctx: Ctx, execution_id: str, task_id: str | None, role: str, session_id: str | None,
                 model: str | None, reasoning: str | None, close: str | None, *,
-                attempt: int | None = None, cwd: str | None = None, review_id: str | None = None) -> dict:
+                attempt: int | None = None, cwd: str | None = None, review_id: str | None = None,
+                writer_stopped: bool = False) -> dict:
     pkg, mode = locate(ctx, execution_id)
     if mode == "increment" and not close:
         if role == "worker":
@@ -1392,8 +1572,14 @@ def set_session(ctx: Ctx, execution_id: str, task_id: str | None, role: str, ses
         if role == "reviewer":
             raise AidfError("increment reviewers bind to the integration review")
     with (slot_guard(ctx) if mode == "increment" else nullcontext()):
-        if mode == "increment" and close and project_session_active(ctx, close):
-            raise AidfError("reconcile the active attempt or review before closing its session")
+        if mode == "increment" and close:
+            state = load_state(pkg)
+            worker = state.get("lean", {}).get("worker") or {}
+            owns_lean = worker.get("session_id") == close
+            if project_session_active(ctx, close, allow_idle_lean_owner=execution_id if owns_lean else None):
+                raise AidfError("reconcile the active attempt or review before closing its session")
+            if owns_lean and not writer_stopped:
+                raise AidfError("confirm the Lean runtime writer has stopped, then use --writer-stopped")
         return _set_legacy_session(ctx, pkg, mode, task_id, role, session_id, model, reasoning, close)
 
 
@@ -1402,6 +1588,10 @@ def _set_legacy_session(ctx: Ctx, pkg: Path, mode: str, task_id: str | None, rol
     with mutate(pkg) as state:
         if close:
             closed = []
+            worker = state.get("lean", {}).get("worker") or {}
+            if worker.get("session_id") == close:
+                worker["session_id"] = None
+                closed.append("lean.worker")
             for ws, info in state["sessions"]["workstreams"].items():
                 if info.get("session_id") == close and info.get("status") in ("active", "idle"):
                     info["status"] = "closed"
@@ -1495,8 +1685,13 @@ def snapshot_cmd(ctx: Ctx, execution_id: str | None, task_id: str | None) -> dic
             return {"ok": True, "snapshot": state["integration"]["tree"], "commit": commit}
         if mode == "increment":
             task_id = _resolve_task_id(state, task_id)
-            root, head = _attempt_checkout(ctx, pkg, _current_attempt(state, task_id), clean=False)
-            current = Ctx(root, ctx.cfg).snapshot()
+            attempt = _current_attempt(state, task_id)
+            root, head = _attempt_checkout(ctx, pkg, attempt, clean=False)
+            if attempt.get("lean") and attempt.get("worker_commit"):
+                head = attempt["worker_commit"]
+                current = gitops.git(root, "rev-parse", f"{head}^{{tree}}").strip()
+            else:
+                current = Ctx(root, ctx.cfg).snapshot()
             out = {"ok": True, "snapshot": current, "commit": head}
         else:
             current = ctx.snapshot()
@@ -1520,8 +1715,9 @@ def diff_cmd(ctx: Ctx, execution_id: str, task_id: str | None, base: str | None,
     if not base:
         raise AidfError(f"task {task_id} has not started; no baseline snapshot")
     if not target and mode == "increment":
-        root, _ = _attempt_checkout(ctx, pkg, _current_attempt(state, task_id), clean=False)
-        target = Ctx(root, ctx.cfg).snapshot()
+        attempt = _current_attempt(state, task_id)
+        root, _ = _attempt_checkout(ctx, pkg, attempt, clean=False)
+        target = (attempt.get("worker_commit") if attempt.get("lean") else None) or Ctx(root, ctx.cfg).snapshot()
     target = target or ctx.snapshot()
     changes = gitops.changed_files(ctx.root, base, target)
     out = {"ok": True, "task": task_id, "base": base, "target": target,
@@ -1575,7 +1771,8 @@ def checkpoint_cmd(ctx: Ctx, execution_id: str, task_id: str | None) -> dict:
         task = observed["tasks"][task_id]
         rt = load_prepared_plan(ctx, pkg, mode, observed)["_resolved"][task_id]
         attempt = _current_attempt(observed, task_id)
-        root, head = _attempt_checkout(ctx, pkg, attempt, clean=False)
+        root, live_head = _attempt_checkout(ctx, pkg, attempt, clean=False)
+        head = (attempt.get("worker_commit") if attempt.get("lean") else None) or live_head
         data = {"execution_id": execution_id, "task": task_id, "phase": task["phase"],
                 "plan_revision": observed["plan_revision"], "attempt": attempt["attempt_id"],
                 "base_commit": attempt["base_commit"], "branch": attempt["branch"],
@@ -1583,6 +1780,14 @@ def checkpoint_cmd(ctx: Ctx, execution_id: str, task_id: str | None) -> dict:
                 "session_id": attempt["session_id"], "outstanding_findings": task["outstanding_findings"],
                 "result_ref": str(safe_join(pkg, attempt["result_ref"])), "next_action": task["next_action"],
                 **_handed_off_inputs(ctx, pkg, root, observed, task_id, rt)}
+        if observed.get("lean"):
+            data.update(checkout_head=live_head, context_brief=str(pkg / "implementation-plan.md"),
+                        checkpoint_plan_revision=attempt["plan_revision"],
+                        completed_tasks={tid: t["progress"] for tid, t in observed["tasks"].items()
+                                         if t["phase"] in ("implemented", "integrated")},
+                        pending_sync=pending_sync_ids(observed), evidence_refs=attempt["evidence_refs"],
+                        committed_paths=gitops.changed_files(root, attempt["base_commit"], head),
+                        result_exists=safe_join(pkg, attempt["result_ref"]).is_file())
         ref = safe_join(pkg, f"execution/checkpoints/{task_id}/{attempt['attempt_id']}.yaml")
         atomic_write_text(ref, dump(data) + "\n")
         return {"ok": True, **data, "checkpoint_ref": str(ref)}
@@ -1668,6 +1873,23 @@ def _resume_increment(ctx: Ctx, pkg: Path, observed: dict) -> dict:
         for task in observed["tasks"].values() for attempt in task["attempt_history"]
         if attempt["phase"] in ("reserved", "running", "implemented") or attempt.get("writer_unconfirmed")
     ]
+    if lean := observed.get("lean"):
+        worker = lean["worker"]
+        output["assignment"] = worker
+        output["pending_sync"] = pending_sync_ids(observed)
+        if not issues and worker and observed["status"] != "completed":
+            active = next((a for a in output["recorded_attempts"] if a["phase"] in ("running", "reserved", "blocked")), None)
+            ref = [active["task_id"], active["attempt_id"]] if active else worker.get("checkpoint")
+            if ref:
+                task = observed["tasks"][ref[0]]
+                if ref[1] == task["current_attempt"] and task["phase"] in ("reserved", "running", "blocked", "implemented", "integrated"):
+                    try:
+                        if Path(worker["worktree"]).is_dir():
+                            output["checkpoint"] = checkpoint_cmd(ctx, execution_id, ref[0])
+                        elif active and active["phase"] != "reserved":
+                            raise AidfError("Lean checkout is missing; restore it before resuming the assignment")
+                    except AidfError as exc:
+                        issues.append(exc.message)
     output["ok"] = not issues
     if not issues:
         route = next_tasks(ctx, execution_id, show_all=False)

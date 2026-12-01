@@ -278,10 +278,7 @@ class PreparedPlanTests(IncrementFixture, InstalledCliTestCase):
         config_path = self.project / ".ai-framework/project.yaml"
         config_original = config_path.read_text(encoding="utf-8")
         variants = (
-            ("scope collision", "scope overlap between independent tasks B and C"),
-            ("prefix collision", "scope overlap between independent tasks B and C"),
             ("unsafe scope", "safe repository paths"),
-            ("empty scope", "nonempty scope"),
             ("missing reference", "missing file 'project:unapproved.txt' at repository.base_commit"),
             ("invalid profile", "unknown validation profile 'missing'"),
             ("cycle", "dependency cycle A -> C -> A"),
@@ -294,14 +291,8 @@ class PreparedPlanTests(IncrementFixture, InstalledCliTestCase):
                 manifest = yaml.safe_load(original)
                 by_id = {task["id"]: task for task in manifest["tasks"]}
                 config = yaml.safe_load(config_original)
-                if variant == "scope collision":
-                    by_id["C"]["scope"] = by_id["B"]["scope"]
-                elif variant == "prefix collision":
-                    by_id["B"]["scope"], by_id["C"]["scope"] = ["src/future/"], ["src/future/new.txt"]
-                elif variant == "unsafe scope":
+                if variant == "unsafe scope":
                     by_id["C"]["scope"] = ["src/../outside.txt"]
-                elif variant == "empty scope":
-                    by_id["C"]["scope"] = []
                 elif variant == "missing reference":
                     by_id["C"]["required_context"] = ["project:unapproved.txt"]
                 elif variant == "invalid profile":
@@ -326,3 +317,9 @@ class PreparedPlanTests(IncrementFixture, InstalledCliTestCase):
         self.write_yaml(config_path, yaml.safe_load(config_original))
         self.write_yaml(path, manifest)
         self.aidf("validate", execution_id)
+
+        manifest["tasks"][0].pop("scope")
+        manifest["tasks"][3]["scope"] = ["src/a/item.py"]
+        self.write_yaml(path, manifest)
+        _, prepared = self.aidf("prepare", execution_id)
+        self.assertTrue(any("scope overlap" in note for note in prepared["warnings"]))

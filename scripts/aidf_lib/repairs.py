@@ -4,7 +4,7 @@ import yaml
 
 from . import gitops, packages
 from .common import AidfError, atomic_write_text, ensure_id, safe_join, sha256_bytes, sha256_file
-from .manifest import owns_path, valid_scope_path
+from .manifest import valid_scope_path
 from .state import load_state, mutate, new_task_state, record, set_phase
 
 
@@ -100,12 +100,17 @@ def amend(ctx, pkg, finding_id: str, spec: str | None, approval: str | None) -> 
             raise AidfError("this finding already has an approved repair amendment")
         head = packages.increment_head(ctx, pkg, state)
         parts = {}
+        lean = state.get("lean")
+        if lean and lean["worker"]["head"] != head:
+            raise AidfError("integrate the last Lean repair checkpoint before approving additional repair scope")
+        row_refs = {task.get("source_ref") for task in state["tasks"].values()}
         owners = {"worker", "orchestrator"}
         if ctx.cfg["workflow"]["reviewer_runs_validation"]:
             owners.add("reviewer")
         for item in data["tasks"]:
-            if not isinstance(item, dict) or set(item) - {"id", "like", "responsibility", "scope", "checks"}:
-                raise AidfError("each repair part requires id, responsibility and scope")
+            allowed = {"id", "like", "responsibility", "scope", "checks"} | ({"source_ref"} if lean else set())
+            if not isinstance(item, dict) or set(item) - allowed:
+                raise AidfError("each repair part requires id and responsibility")
             task_id = item.get("id")
             if not _text(task_id) or not _text(item.get("responsibility")):
                 raise AidfError("each repair part requires an id and responsibility")
@@ -124,16 +129,24 @@ def amend(ctx, pkg, finding_id: str, spec: str | None, approval: str | None) -> 
             route = manifest["_resolved"][template]
             steps = ctx.cfg["validation"]["profiles"].get(route["validation_profile"], {}).get("steps", [])
             checks = item.get("checks", route["checks"])
-            scope = item.get("scope")
-            if not isinstance(scope, list) or not scope or not all(valid_scope_path(p) for p in scope):
-                raise AidfError("repair scope must contain exact paths or directory prefixes", task=task_id)
+            scope = item.get("scope", [])
+            if not isinstance(scope, list) or not all(valid_scope_path(p) for p in scope):
+                raise AidfError("repair path hints must contain safe paths or directory prefixes", task=task_id)
             if not isinstance(checks, list) or not all(
                     isinstance(check, str) and any(step["name"] == check and step.get("required", True)
                                                    and step["owner"] in owners
                                                    for step in steps) for check in checks):
                 raise AidfError("repair checks must be configured worker or orchestrator steps", task=task_id)
-            parts[task_id] = {"new": not existing, "template": template, "responsibility": item["responsibility"],
-                              "scope": scope, "checks": checks, "steps": steps}
+            part = parts[task_id] = {"new": not existing, "template": template, "responsibility": item["responsibility"],
+                                     "scope": scope, "checks": checks, "steps": steps}
+            if lean and lean.get("progress_sync") and not existing:
+                row = item.get("source_ref")
+                if not _text(row) or row in row_refs:
+                    raise AidfError("new external Lean repair parts need a distinct existing source_ref", task=task_id)
+                part["source_ref"] = row
+                row_refs.add(row)
+            elif "source_ref" in item:
+                raise AidfError("source_ref is only for new external Lean repair parts", task=task_id)
         if finding["task_id"] not in parts:
             raise AidfError("repair must include the original finding owner", task=finding["task_id"])
         preserve = data.get("preserve_findings", [])
@@ -146,10 +159,8 @@ def amend(ctx, pkg, finding_id: str, spec: str | None, approval: str | None) -> 
         if (not _text(procedure) if finding.get("verification") == "procedure" else procedure is not None):
             raise AidfError("provide verification_command only for a procedure finding")
         regression = data.get("regression_scope", [])
-        first_scope = next(iter(parts.values()))["scope"]
-        if not isinstance(regression, list) or not all(
-                valid_scope_path(path) and any(owns_path(scope, path) for scope in first_scope) for path in regression):
-            raise AidfError("regression_scope must be within the first repair task's scope")
+        if not isinstance(regression, list) or not all(valid_scope_path(path) for path in regression):
+            raise AidfError("regression_scope must list safe regression-only paths or directory prefixes")
         ref = f"execution/repairs/approved-{finding_id}.yaml"
         checksum = sha256_bytes(raw)
         amendment = {"ref": ref, "sha256": checksum, "approval_ref": approval, "decision": data["decision"],
@@ -168,7 +179,10 @@ def amend(ctx, pkg, finding_id: str, spec: str | None, approval: str | None) -> 
             for task_id, part in parts.items():
                 if part["new"]:
                     route = manifest["_resolved"][part["template"]]
-                    current["tasks"][task_id] = new_task_state(route, checksum)
+                    task = current["tasks"][task_id] = new_task_state(route, checksum)
+                    if lean:
+                        task.update(source_ref=part.get("source_ref"), progress={"status": "planned", "commit": None,
+                                                                               "completed_at": None})
                     current["task_order"].append(task_id)
                 else:
                     set_phase(current, task_id, current["tasks"][task_id], "fix-needed", "repair-scope-approved",

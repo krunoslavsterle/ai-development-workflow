@@ -7,6 +7,7 @@
 - **Direct** for small, clear changes. Implement in the current session and run `.ai-framework/scripts/aidf run-validation --profile <profile>`.
 - **Standalone** for one task with execution gates. Use the `execute-standalone` skill.
 - **Increment** for coordinated tasks. The main session uses the `plan-increment` skill and, after approval, `execute-increment`. Work in each assigned checkout and use the canonical package paths from the brief.
+- In every mode, suggested implementation steps and paths are advisory. Adapt them within approved functional scope without a new plan or session; preserve explicit restrictions, security contracts and required gates.
 - Read-only questions use ordinary repository inspection.
 
 ## Project

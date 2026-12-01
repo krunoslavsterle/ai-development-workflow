@@ -9,6 +9,7 @@
     "schema_version": {"const": 2},
     "framework_version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][0-9A-Za-z.-]+)?$"},
     "mode": {"const": "increment"},
+    "execution_strategy": {"enum": ["task", "lean"], "default": "task"},
     "execution_id": {"$ref": "#/$defs/id"},
     "title": {"type": "string"},
     "source": {
@@ -19,7 +20,24 @@
         "increment_id": {"type": "string", "minLength": 1},
         "plan_revision": {"type": ["string", "integer"]},
         "approval_ref": {"type": ["string", "null"]},
-        "requirement_refs": {"type": "array", "items": {"type": "string"}}
+        "requirement_refs": {"type": "array", "items": {"type": "string"}},
+        "progress_sync": {
+          "type": "object",
+          "required": ["schema_ref", "status_options"],
+          "properties": {
+            "schema_ref": {"type": "string", "minLength": 1},
+            "status_options": {
+              "type": "object", "required": ["planned", "active", "implemented", "done"],
+              "additionalProperties": false,
+              "properties": {
+                "planned": {"type": "string", "minLength": 1},
+                "active": {"type": "string", "minLength": 1},
+                "implemented": {"type": "string", "minLength": 1},
+                "done": {"type": "string", "minLength": 1}
+              }
+            }
+          }
+        }
       }
     },
     "repository": {
@@ -67,7 +85,6 @@
         "required": ["id", "specification", "workstream"],
         "if": {"required": ["read_only"], "properties": {"read_only": {"const": true}}},
         "then": {"properties": {"scope": {"maxItems": 0}}},
-        "else": {"required": ["scope"], "properties": {"scope": {"minItems": 1}}},
         "properties": {
           "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$"},
           "title": {"type": "string"},
@@ -77,8 +94,9 @@
           "dependency_reasons": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}},
           "required_context": {"type": "array", "items": {"$ref": "#/$defs/ref"}},
           "optional_context": {"type": "array", "items": {"$ref": "#/$defs/ref"}},
+          "pinned_context": {"description": "Binding references from required_context, verified against approved content.", "type": "array", "items": {"$ref": "#/$defs/ref"}},
           "review_batch": {"type": "string"},
-          "scope": {"type": "array", "items": {"$ref": "#/$defs/scope_path"}},
+          "scope": {"description": "Optional implementation path hints, not a write allowlist.", "type": "array", "items": {"$ref": "#/$defs/scope_path"}},
           "read_only": {"type": "boolean", "default": false},
           "skills": {"type": "array", "items": {"$ref": "#/$defs/skill"}},
           "checks": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},

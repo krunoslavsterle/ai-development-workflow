@@ -122,12 +122,28 @@ class ContextHandoffTests(InstalledCliTestCase):
                             for issue in refused["issues"]), refused)
         self.assertEqual(state_path.read_bytes(), prepared_state)
 
+    def test_standalone_pinned_project_contract_cannot_change_during_implementation(self):
+        execution, package = self.standalone()
+        spec = package / "task.md"
+        _, front, body = spec.read_text().split("---\n", 2)
+        metadata = yaml.safe_load(front)
+        metadata.update(required_context=["project:app.txt"], pinned_context=["project:app.txt"])
+        spec.write_text(f"---\n{yaml.safe_dump(metadata, sort_keys=False)}---\n{body}")
+        self.aidf("prepare", execution)
+        self.aidf("package", execution, "start")
+        _, worker = self.aidf("task", execution, "start")
+        self.write_artifact(worker["result_ref"], "# Fixture result\n")
+        self.aidf("session", execution, "--role", "worker", "--id", "fixture-worker")
+        (self.project / "app.txt").write_text("Modified binding contract\n")
+        _, refusal = self.aidf("task", execution, "submit", expected_code=1)
+        self.assertIn("contract differs", refusal["error"])
+
     def test_standalone_worker_and_reviewer_receive_selected_context(self):
         execution_id, package = self.standalone()
         spec = package / "task.md"
         _, front, body = spec.read_text(encoding="utf-8").split("---\n", 2)
         metadata = yaml.safe_load(front)
-        metadata.update(required_context=["contract.md"], optional_context=["diagnostics.md"])
+        metadata.update(required_context=["contract.md"], optional_context=["diagnostics.md"], scope=["src/"])
         spec.write_text(f"---\n{yaml.safe_dump(metadata, sort_keys=False)}---\n{body}", encoding="utf-8")
         contract = package / "contract.md"
         diagnostics = package / "diagnostics.md"
@@ -139,7 +155,9 @@ class ContextHandoffTests(InstalledCliTestCase):
         _, worker = self.aidf("task", execution_id, "start")
         self.write_artifact(worker["result_ref"], "# Fixture outcome\n")
         self.aidf("session", execution_id, "--role", "worker", "--id", "fixture-worker")
-        self.aidf("task", execution_id, "submit")
+        (self.project / "app.txt").write_text("Support the invoice render contract\n", encoding="utf-8")
+        _, submitted = self.aidf("task", execution_id, "submit")
+        self.assertEqual(submitted["outside_suggested_paths"], ["app.txt"])
         _, reviewer = self.aidf("task", execution_id, "review-start", "--session", "R")
         for brief in (worker, reviewer):
             self.assertEqual(self.project / brief["specification"], spec)

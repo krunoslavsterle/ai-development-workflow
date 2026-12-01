@@ -14,7 +14,7 @@ review_policy: {{REVIEW_POLICY}}
 validation_profile: {{VALIDATION_PROFILE}}
 required_context: []            # e.g. [context.md] or ["project:docs/architecture/systems/x.md"]
 optional_context: []
-scope: []                       # optional, e.g. [src/Billing/]
+scope: []                       # optional path hints, e.g. [src/Billing/]
 skills: []                      # e.g. [{path: .agents/skills/example/SKILL.md, reason: review the query contract}]
 # checks: [build, test]
 ---

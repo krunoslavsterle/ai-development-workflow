@@ -54,7 +54,7 @@ def standalone_to_manifest(front: dict) -> dict:
         "optional_context": front.get("optional_context", []),
     }
     for key in ("worker", "reasoning", "reviewer", "reviewer_reasoning", "review_policy",
-                "validation_profile", "max_fix_attempts", "scope", "skills", "checks", "title"):
+                "validation_profile", "max_fix_attempts", "scope", "read_only", "pinned_context", "skills", "checks", "title"):
         if key in front:
             task[key] = front[key]
     return {
@@ -107,6 +107,32 @@ def resolve_ref(root: Path, pkg: Path, ref: str, exec_dir: Path) -> Path:
     return safe_join(pkg, ref)
 
 
+def editable_project_context(ref: str) -> bool:
+    return ref.startswith(PROJECT_PREFIX) and not ref.startswith(PROJECT_PREFIX + ".agents/skills/")
+
+
+def current_context_path(root: Path, pkg: Path, ref: str, exec_dir: Path) -> Path | None:
+    """Return a safe current entrypoint, or omit editable source that moved."""
+    if not editable_project_context(ref):
+        return resolve_ref(root, pkg, ref, exec_dir)
+    try:
+        path = resolve_ref(root, pkg, ref, exec_dir)
+    except AidfError:
+        return None  # Do not follow a replacement symlink.
+    return path if path.is_file() else None
+
+
+def verify_contracts(root: Path, pkg: Path, exec_dir: Path, refs, identities: dict) -> None:
+    for ref in refs:
+        path = resolve_ref(root, pkg, ref, exec_dir)
+        if not path.is_file():
+            raise AidfError("required contract missing in checkout", reference=ref)
+        actual = ("git-blob:" + gitops.git(root, "hash-object", "--no-filters", "--", str(path)).strip()
+                  if ref.startswith(PROJECT_PREFIX) else "sha256:" + sha256_file(path))
+        if actual != identities.get(ref):
+            raise AidfError("required contract differs from approved content", reference=ref)
+
+
 def _reference_identity(root: Path, pkg: Path, exec_dir: Path, base: str, ref: str) -> str | None:
     if not isinstance(ref, str):
         raise AidfError(f"invalid reference: {ref!r}")
@@ -132,7 +158,7 @@ def valid_scope_path(scope: Any) -> bool:
 
 
 def owns_path(scope: str, path: str) -> bool:
-    """Check a repository-relative Git diff path against one approved scope."""
+    """Match a repository-relative path against a file or directory prefix."""
     return path == scope or (scope.endswith("/") and path.startswith(scope))
 
 
@@ -190,6 +216,13 @@ def validate_manifest(root: Path, cfg: dict, pkg: Path, mode: str, *, check_git:
     if manifest.get("mode") != mode:
         errors.append(f"mode: expected '{mode}'")
 
+    strategy = manifest.get("execution_strategy", "task")
+    if strategy not in ("task", "lean"):
+        errors.append("execution_strategy: expected task or lean")
+    lean = strategy == "lean"
+    if lean and mode != "increment":
+        errors.append("execution_strategy: lean is only supported for increments")
+
     execution_id = manifest.get("execution_id")
     try:
         ensure_id(str(execution_id or ""))
@@ -205,6 +238,9 @@ def validate_manifest(root: Path, cfg: dict, pkg: Path, mode: str, *, check_git:
         errors.append("source: required mapping")
     if source.get("provider") not in ("local", "external"):
         errors.append("source.provider: must be local or external")
+    if lean and source.get("provider") == "external":
+        from .progress import progress_preflight
+        errors.extend(progress_preflight(manifest))
     revision = source.get("plan_revision")
     if type(revision) not in (str, int) or not str(revision).strip():
         errors.append("source.plan_revision: required")
@@ -316,6 +352,9 @@ def validate_manifest(root: Path, cfg: dict, pkg: Path, mode: str, *, check_git:
                 continue
             for ref in refs:
                 check_ref(f"{where}.{key}", ref, required=key == "required_context")
+        pinned = task.get("pinned_context", [])
+        if not isinstance(pinned, list) or not all(isinstance(ref, str) and ref in as_list(task.get("required_context")) for ref in pinned):
+            errors.append(f"{where}.pinned_context: must list references from required_context")
         deps = task.get("depends_on", [])
         valid_deps = isinstance(deps, list) and all(isinstance(dep, str) for dep in deps)
         if not valid_deps or len(deps) != len(set(deps)):
@@ -333,10 +372,8 @@ def validate_manifest(root: Path, cfg: dict, pkg: Path, mode: str, *, check_git:
             errors.append(f"{where}.scope: use safe repository paths or directory prefixes ending in '/'")
         elif any(_scope_overlaps(workspace_scope, entry) for entry in scope):
             errors.append(f"{where}.scope: cannot include the execution workspace")
-        elif mode == "increment" and not read_only and not scope:
-            errors.append(f"{where}.scope: a write task requires a nonempty scope")
         elif read_only and scope:
-            errors.append(f"{where}.scope: a read-only task cannot declare write scope")
+            errors.append(f"{where}.scope: omit write-path hints for a read-only task")
         skills = task.get("skills", [])
         if not isinstance(skills, list):
             errors.append(f"{where}.skills: must be a list")
@@ -437,8 +474,11 @@ def validate_manifest(root: Path, cfg: dict, pkg: Path, mode: str, *, check_git:
             cycle = find_cycle(expanded)
             if cycle:
                 errors.append(f"review batch dependency cycle {' -> '.join(cycle)}")
-        if mode == "increment":
-            errors.extend(_scope_collisions(resolved))
+        if lean:
+            if len(workstreams) != 1 or len({(rt['worker'], rt['reasoning']) for rt in resolved.values()}) != 1:
+                errors.append("lean requires one workstream and one worker profile for the increment")
+        elif mode == "increment":
+            warnings.extend(_scope_collisions(resolved))
         for rt in resolved.values():
             refs = rt["required_context"] + rt["optional_context"]
             refs += [PROJECT_PREFIX + skill["path"] for skill in rt["skills"]]
@@ -535,6 +575,7 @@ def resolve_task(cfg: dict, manifest: dict, task: dict) -> dict:
         "reuse_reviewer": bool(defaults.get("reuse_reviewer", workflow["reuse_reviewer_sessions"])),
         "required_context": as_list(task.get("required_context")),
         "optional_context": as_list(task.get("optional_context")),
+        **({"pinned_context": task["pinned_context"]} if task.get("pinned_context") else {}),
         "scope": as_list(task.get("scope")),
         "read_only": task.get("read_only", False),
         "skills": task.get("skills", []),

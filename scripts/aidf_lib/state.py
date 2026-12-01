@@ -111,7 +111,10 @@ def new_state(*, execution_id: str, mode: str, manifest: dict, cfg: dict, spec_h
     approval_required = cfg["workflow"]["require_plan_approval"] if mode == "increment" \
         else cfg["workflow"]["standalone_requires_approval"]
     integration = manifest.get("integration") or {}
+    lean = manifest.get("execution_strategy") == "lean"
+    progress_sync = source.get("progress_sync") if source.get("provider") == "external" else None
     return {
+        **({"lean": {"version": 1, "progress_sync": progress_sync, "worker": None}} if lean else {}),
         "schema_version": STATE_SCHEMA_VERSION,
         "framework_version": framework_version(),
         "execution_id": execution_id,
@@ -146,7 +149,9 @@ def new_state(*, execution_id: str, mode: str, manifest: dict, cfg: dict, spec_h
         },
         "closeout": None,
         "history": [{"at": now_iso(), "event": "prepare", "to": "prepared"}],
-        "tasks": {task_id: new_task_state(rt, spec_hashes[task_id])
+        "tasks": {task_id: {**new_task_state(rt, spec_hashes[task_id]),
+                            **({"source_ref": rt.get("source_ref"), "progress": {
+                                "status": "planned", "commit": None, "completed_at": None}} if lean else {})}
                   for task_id, rt in manifest["_resolved"].items()},
         "task_order": list(manifest["_order"]),
     }
@@ -263,7 +268,7 @@ def _integration_errors(state: dict) -> list[str]:
     attempts = task.get("attempt_history") if isinstance(task, dict) else None
     if type(intent.get("attempt_id")) is not int or not isinstance(attempts, list) or not any(
         isinstance(entry, dict) and entry.get("attempt_id") == intent["attempt_id"]
-        and entry.get("plan_revision") == intent.get("plan_revision")
+        and entry.get("plan_revision") == intent.get("checkpoint_plan_revision", intent.get("plan_revision"))
         and entry.get("worker_commit") == intent.get("worker_commit")
         for entry in attempts
     ):
@@ -328,6 +333,18 @@ def validate_state(state: Any) -> list[str]:
         if phase in ("awaiting_review", "reviewing", "validating", "completed") and not task.get("current_snapshot"):
             errors.append(f"{where}.current_snapshot: required in phase {phase}")
     errors.extend(_integration_errors(state))
+    if "lean" in state:
+        lean = state["lean"]
+        if (state["mode"] != "increment" or not isinstance(lean, dict) or type(lean.get("version")) is not int
+                or lean["version"] != 1 or not _git_object(lean.get("source_revision"))
+                or "worker" not in lean or "progress_sync" not in lean):
+            errors.append("lean: unsupported or missing increment strategy, version or installation pin")
+        elif (worker := lean["worker"]) is not None and (
+            not isinstance(worker, dict) or not _git_object(worker.get("head"))
+            or not all(_text(worker.get(key)) for key in ("branch", "worktree", "workstream"))
+            or not isinstance(worker.get("spawn"), dict) or "session_id" not in worker
+        ):
+            errors.append("lean.worker: invalid assignment")
     if state["status"] == "completed":
         terminal = ("completed", "integrated") if state["mode"] == "increment" else ("completed",)
         closeout = state.get("closeout")

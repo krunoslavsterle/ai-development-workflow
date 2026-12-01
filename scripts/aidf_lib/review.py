@@ -7,7 +7,7 @@ import re
 
 from . import gitops, packages
 from .common import AidfError, now_iso, safe_join, split_front_matter
-from .manifest import resolve_ref
+from .manifest import current_context_path, verify_contracts
 from .models import spawn_parameters
 from .packages import Ctx, load_prepared_plan, locate
 from .state import check_package_running, evidence_gate, load_state, mutate, package_gate_steps, record, set_phase
@@ -118,7 +118,8 @@ def _legacy_integration_review(ctx: Ctx, pkg: Path, mode: str, action: str, opts
                                      "target": current, "verdict": None, "started_at": now_iso()})
             record(state, "integration-review-start", None, review=f"IR{round_no:02d}")
             reviewer = review_cfg.get("reviewer", "reviewer")
-            focus = [ctx.rel(resolve_ref(ctx.root, pkg, f, ctx.exec_root)) for f in (review_cfg.get("focus") or [])]
+            focus = [ctx.rel(path) for ref in (review_cfg.get("focus") or [])
+                     if (path := current_context_path(ctx.root, pkg, ref, ctx.exec_root)) is not None]
             return {"ok": True, "review_id": f"IR{round_no:02d}", "review_ref": ctx.rel(pkg / ref),
                     "review_type": "integration", "focus": focus,
                     "review_metadata": _review_metadata(state, integ["reviews"][-1], "integration"),
@@ -151,7 +152,13 @@ def _review_inputs(ctx: Ctx, pkg: Path, state: dict, action: str) -> tuple[dict,
     review_cfg = manifest["integration"]["review"]
     if (state["integration"].get("intent") or {}).get("status") == "pending":
         raise AidfError("reconcile the pending integration intent before reviewing")
-    return manifest, review_cfg, integration_target(ctx, pkg, state)
+    target = integration_target(ctx, pkg, state)
+    contracts = set()
+    for route in manifest["_resolved"].values():
+        contracts.update(route.get("pinned_context", []))
+    verify_contracts(target.checkout, pkg, target.checkout / ctx.exec_root.relative_to(ctx.root),
+                     contracts, manifest["_context_identities"])
+    return manifest, review_cfg, target
 
 
 def _candidate_metadata(state: dict, review: dict) -> dict:
@@ -192,13 +199,20 @@ def _require_same_revision(current: dict, observed: dict) -> None:
 def _candidate_review_brief(ctx: Ctx, pkg: Path, state: dict, review: dict,
                             target: ValidationTarget, review_cfg: dict) -> dict:
     exec_root = target.checkout / ctx.cfg["execution"]["directory"].rstrip("/")
-    focus = [str(resolve_ref(target.checkout, pkg, ref, exec_root)) for ref in review_cfg.get("focus", [])]
+    focus, moved = [], []
+    for ref in review_cfg.get("focus", []):
+        path = current_context_path(target.checkout, pkg, ref, exec_root)
+        if path is None:
+            moved.append(ref)
+        else:
+            focus.append(str(path))
     return {
         "ok": True, "review_id": review["id"], "review_ref": ctx.rel(pkg / review["ref"]),
         "artifact": str(pkg / review["ref"]),
         "review_type": review["type"], "base_commit": review["base"], "base_tree": review["base_tree"],
         "target_commit": review["target"], "target_tree": review["tree"], "worktree": str(target.checkout),
         "review_metadata": _candidate_metadata(state, review), "focus": focus,
+        **({"unavailable_review_focus": moved} if moved else {}),
         "plan": str(pkg / "implementation-plan.md"),
         "diff_command": f"git diff {review['base']} {review['target']}",
         "spawn": review["spawn"], "session_id": review.get("reviewer_session"),

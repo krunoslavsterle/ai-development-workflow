@@ -13,6 +13,17 @@
     "framework_version": {"type": "string"},
     "execution_id": {"type": "string"},
     "mode": {"enum": ["increment", "standalone"]},
+    "lean": {
+      "type": "object",
+      "required": ["version", "source_revision", "worker", "progress_sync"],
+      "properties": {
+        "version": {"const": 1},
+        "source_revision": {"$ref": "#/$defs/oid"},
+        "worker": {"type": ["object", "null"]},
+        "progress_sync": {"type": ["object", "null"]},
+        "accepted_at": {"type": "string"}
+      }
+    },
     "status": {"enum": ["prepared", "running", "paused", "blocked", "awaiting_acceptance", "completed"]},
     "plan_revision": {"type": "string"},
     "manifest_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
@@ -74,7 +85,12 @@
       "items": {
         "type": "object",
         "required": ["id", "item", "status"],
-        "properties": {"id": {"type": "string", "pattern": "^SYNC-\\d{3,}$"}, "status": {"enum": ["pending", "done"]}}
+        "properties": {
+          "id": {"type": "string", "pattern": "^SYNC-\\d{3,}$"},
+          "status": {"enum": ["pending", "done", "superseded"]},
+          "target": {"type": "string", "minLength": 1},
+          "progress": {"type": "object", "required": ["status", "commit", "completed_at", "operation"]}
+        }
       }
     },
     "integration": {

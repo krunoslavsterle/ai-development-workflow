@@ -19,7 +19,7 @@ from .common import (
 )
 from .config import execution_dir, load_config
 from .models import spawn_parameters
-from .manifest import resolve_ref, validate_manifest
+from .manifest import resolve_ref, validate_manifest, verify_contracts
 from .state import (
     UNFINISHED, apply_package_transition, evidence_gate, invalidate_package_completion, load_state, mutate, new_state,
     missing_validation, new_task_state, next_action_for, package_gate_steps, record, save_state, state_path,
@@ -288,10 +288,23 @@ def _changed_tasks(state: dict, specs: dict, contracts: dict) -> set[str]:
             or task_id not in contracts)}.union(contracts.keys() - state["tasks"].keys())
 
 
+def _installation_revision(ctx: Ctx) -> str:
+    path = ctx.root / ".ai-framework/managed-files.json"
+    info = load_json_file(path) if path.is_file() else {}
+    revision = info.get("source_revision") if isinstance(info, dict) else None
+    if not isinstance(revision, str) or not gitops.COMMIT_SHA.fullmatch(revision):
+        raise AidfError("install the Lean experiment from a pinned Git commit before preparing a package")
+    return revision
+
+
 def plan_issues(ctx: Ctx, pkg: Path, mode: str, manifest: dict, state: dict) -> list[str]:
     issues = []
     if manifest["execution_id"] != state["execution_id"]:
         issues.append("execution identity differs from prepared state")
+    if bool(state.get("lean")) != (manifest.get("execution_strategy") == "lean"):
+        issues.append("execution strategy differs from prepared state")
+    if state.get("lean") and state["lean"]["source_revision"] != _installation_revision(ctx):
+        issues.append("restore the installation commit pinned by this Lean package before continuing")
     if state.get("manifest_sha256") != _manifest_sha(pkg, mode):
         issues.append("manifest changed since prepare")
     if state["plan_revision"] != str(manifest["source"]["plan_revision"]):
@@ -315,6 +328,9 @@ def load_prepared_plan(ctx: Ctx, pkg: Path, mode: str, state: dict) -> dict:
     if mode == "increment":
         from .repairs import apply_amendments
         apply_amendments(pkg, manifest, state)
+    else:
+        for route in manifest["_resolved"].values():
+            verify_contracts(ctx.root, pkg, ctx.exec_root, route.get("pinned_context", []), route["context_identities"])
     return manifest
 
 
@@ -391,6 +407,8 @@ def _prepare(ctx: Ctx, execution_id: str, refresh: bool) -> dict:
         state = new_state(execution_id=execution_id, mode=mode, manifest=manifest, cfg=ctx.cfg,
                           spec_hashes=hashes, manifest_sha=msha, baseline_snapshot=pinned_tree or ctx.snapshot())
         state["package_contract_sha256"] = package_contract
+        if state.get("lean"):
+            state["lean"]["source_revision"] = _installation_revision(ctx)
         for task_id, task in state["tasks"].items():
             task["plan_contract_sha256"] = contracts[task_id]
         with file_lock(pkg / "execution" / ".state.lock"):
@@ -416,6 +434,27 @@ def _prepare(ctx: Ctx, execution_id: str, refresh: bool) -> dict:
         if new_rev != state["plan_revision"] and state["approval"]["required"] \
                 and source.get("approval_ref") == state["approval"]["ref"]:
             raise AidfError("record the approval reference for the new plan revision")
+        lean = state.get("lean")
+        if bool(lean) != (manifest.get("execution_strategy") == "lean"):
+            raise AidfError("execution strategy is pinned at prepare; use a new package")
+        if lean:
+            if lean["source_revision"] != _installation_revision(ctx):
+                raise AidfError("restore the installation commit pinned by this Lean package before continuing")
+            external = source.get("provider") == "external"
+            if lean["progress_sync"] != (source.get("progress_sync") if external else None):
+                raise AidfError("the Lean progress contract is pinned at prepare")
+            if external and any(task.get("source_ref") != resolved[tid].get("source_ref")
+                                for tid, task in state["tasks"].items() if tid in resolved):
+                raise AidfError("existing Lean progress rows are pinned at prepare")
+            staged = {tid for tid, task in state["tasks"].items() if task["phase"] == "implemented"}
+            if affected.intersection(staged):
+                raise AidfError("revised contracts affect unintegrated Lean checkpoints; preserve them and request a scope decision")
+            if any(task["phase"] == "blocked" for task in state["tasks"].values()):
+                raise AidfError("reconcile the blocked Lean attempt before refreshing the plan")
+            if worker := lean["worker"]:
+                if any(spawn_parameters(ctx, rt["worker"], rt["reasoning"]) != worker["spawn"]
+                       or rt["workstream"] != worker["workstream"] for rt in resolved.values()):
+                    raise AidfError("the Lean worker profile and workstream are pinned at first reservation")
         if mode == "increment" and (inputs_changed or new_rev != state["plan_revision"]):
             if any(r.get("final") and r["verdict"] != "ABORTED" for r in state["integration"]["reviews"]):
                 raise AidfError("increment scope is frozen after final review starts; use a separate increment for material changes")
@@ -426,7 +465,8 @@ def _prepare(ctx: Ctx, execution_id: str, refresh: bool) -> dict:
                 raise AidfError("reconcile open worker and reviewer assignments before refreshing the plan")
             if state["integration"]["commit"] and base != state["base_commit"]:
                 raise AidfError("cannot replace the approved baseline of a started increment")
-            affected.update(tid for tid, task in state["tasks"].items() if task["phase"] == "implemented")
+            if not lean:
+                affected.update(tid for tid, task in state["tasks"].items() if task["phase"] == "implemented")
             if state["status"] == "awaiting_acceptance":
                 require_writer(ctx, execution_id)
         # A changed prerequisite also invalidates work already relying on it.
@@ -436,6 +476,8 @@ def _prepare(ctx: Ctx, execution_id: str, refresh: bool) -> dict:
             if dependents <= affected:
                 break
             affected.update(dependents)
+        if lean and affected.intersection(staged):
+            raise AidfError("revised prerequisites affect unintegrated Lean checkpoints; preserve them and request a scope decision")
         for task_id in state["tasks"].keys() - resolved.keys():
             if state["tasks"][task_id]["phase"] != "pending" or state["tasks"][task_id]["attempt_history"]:
                 raise AidfError(f"task {task_id} was removed from the plan but has execution progress")
@@ -445,6 +487,9 @@ def _prepare(ctx: Ctx, execution_id: str, refresh: bool) -> dict:
             task = state["tasks"].get(task_id)
             if task is None:
                 task = state["tasks"][task_id] = new_task_state(rt, hashes[task_id])
+                if lean:
+                    task.update(source_ref=rt.get("source_ref"), progress={"status": "planned", "commit": None,
+                                                                          "completed_at": None})
                 changes["added"].append(task_id)
             elif task_id in affected:
                 for key in ("worker", "reasoning", "reviewer", "reviewer_reasoning", "review_policy",
@@ -632,7 +677,8 @@ def _project_packages(ctx: Ctx):
                     or (entry["status"] == "completed" and not entry.get("closed_by_override"))):
                 continue
             state = load_state(peer.root / entry["path"])
-            if state["status"] != "completed" or _count_slots(state):
+            if state["status"] != "completed" or _count_slots(state) or (
+                    (state.get("lean", {}).get("worker") or {}).get("session_id")):
                 yield peer, state
 
 
@@ -670,9 +716,12 @@ def check_slot_capacity(ctx: Ctx, state: dict, *, runtime_limit: int | None = No
                             pending_reservations=reserved, runtime_limit=runtime_limit)
 
 
-def project_session_active(ctx: Ctx, session_id: str, *, exclude_attempt: dict | None = None) -> bool:
+def project_session_active(ctx: Ctx, session_id: str, *, exclude_attempt: dict | None = None,
+                           allow_idle_lean_owner: str | None = None) -> bool:
     return any(
-        any(any(a != exclude_attempt and session_id in (a.get("session_id"), a.get("reuse_session")) and
+        (peer["execution_id"] != allow_idle_lean_owner
+         and (peer.get("lean", {}).get("worker") or {}).get("session_id") == session_id)
+        or any(any(a != exclude_attempt and session_id in (a.get("session_id"), a.get("reuse_session")) and
                 (a["phase"] in ("reserved", "running") or a.get("writer_unconfirmed"))
                 for a in task["attempt_history"]) for task in peer["tasks"].values())
         or any(review.get("reviewer_session") == session_id and review["verdict"] is None
@@ -715,6 +764,8 @@ def _increment_package_event(ctx: Ctx, pkg: Path, execution_id: str, event: str,
             "block": ("running", "paused", "prepared"), "await-acceptance": ("running",),
             "accept": ("awaiting_acceptance",), "reopen": ("awaiting_acceptance",),
         }
+        if event in ("reopen", "accept") and observed.get("lean", {}).get("accepted_at"):
+            raise AidfError("Lean acceptance is finalized; finish synchronization and closeout")
         if event not in status_choices or observed["status"] not in status_choices[event]:
             raise AidfError(f"invalid package transition: package is '{observed['status']}' for '{event}'")
         initializes_branch = event in ("start", "resume") and observed["integration"]["branch"] is None
@@ -995,6 +1046,15 @@ def package_gates(ctx: Ctx, state: dict, pkg: Path, mode: str, snapshot: str) ->
     unmet.extend(issue for issue in (completion_issue(state, snapshot), integration_review_issue(state, snapshot))
                  if issue)
     if mode == "increment":
+        checkout = integration_worktree(pkg)
+        contracts = set()
+        for route in manifest["_resolved"].values():
+            contracts.update(route.get("pinned_context", []))
+        try:
+            verify_contracts(checkout, pkg, checkout / ctx.exec_root.relative_to(ctx.root), contracts,
+                             manifest["_context_identities"])
+        except AidfError as exc:
+            unmet.append(f"{exc.message}: {exc.details}")
         for task_id, issues in integrated_attempt_issues(ctx, state, manifest).items():
             unmet.extend(f"task {task_id}: {issue}" for issue in issues)
     integration = state["integration"]
@@ -1009,8 +1069,18 @@ def package_gates(ctx: Ctx, state: dict, pkg: Path, mode: str, snapshot: str) ->
 # --------------------------------------------------------------------------- sync
 
 def sync_event(ctx: Ctx, execution_id: str, action: str, *, item: str | None, task: str | None,
-               sync_id: str | None, ref: str | None) -> dict:
+               sync_id: str | None, ref: str | None, observed: dict | None = None) -> dict:
+    from .progress import check
+
     pkg, _ = locate(ctx, execution_id)
+    if action == "check":
+        state = load_state(pkg)
+        if state.get("lean") and state["lean"]["source_revision"] != _installation_revision(ctx):
+            raise AidfError("restore the installation commit pinned by this Lean package before synchronization")
+        row = next((s for s in state["pending_sync"] if s["id"] == sync_id and s.get("progress")), None)
+        if row is None:
+            raise AidfError(f"unknown progress sync item: {sync_id}")
+        return {"ok": True, "action": check(state, row, observed), "item": row}
     with mutate(pkg) as state:
         if action in ("add", "done") and state["status"] == "completed":
             raise AidfError("cannot change synchronization for a completed package")
@@ -1030,15 +1100,22 @@ def sync_event(ctx: Ctx, execution_id: str, action: str, *, item: str | None, ta
                 raise AidfError(f"unknown sync item: {sync_id}")
             if not ref:
                 raise AidfError("sync done requires --ref (provider record/revision confirming the update)")
-            matches[0].update({"status": "done", "ref": ref, "done_at": now_iso()})
-            record(state, "sync-done", matches[0].get("task"), sync=sync_id)
             result = matches[0]
+            if result.get("progress") and state["lean"]["source_revision"] != _installation_revision(ctx):
+                raise AidfError("restore the installation commit pinned by this Lean package before synchronization")
+            decision = check(state, result, observed) if result.get("progress") else "acknowledge"
+            if decision == "write":
+                raise AidfError("progress not yet confirmed remotely; write and read back before acknowledging")
+            if decision == "acknowledge":
+                result.update({"status": "done", "ref": ref, "done_at": now_iso()})
+                record(state, "sync-done", result.get("task"), sync=sync_id)
         else:
             result = None
         pending = [s for s in state["pending_sync"] if s["status"] == "pending"]
     response = {"ok": True, "execution_id": execution_id, "item": result, "pending_count": len(pending)}
     if action == "list":
-        response["pending"] = [{"id": s["id"], "task": s["task"], "item": s["item"]} for s in pending]
+        response["pending"] = [{key: s[key] for key in ("id", "task", "item", "target", "progress") if key in s}
+                               for s in pending]
     return response
 
 
@@ -1098,14 +1175,27 @@ def _close_increment(ctx: Ctx, pkg: Path, architecture: str, note: str | None, *
               or acceptance["plan_revision"] != observed["plan_revision"]
               or not integration["reviews"] or acceptance["review_id"] != integration["reviews"][-1]["id"]):
             unmet.append("recorded acceptance differs from the current integration candidate")
+    active = _count_slots(observed)
+    lean = observed.get("lean")
+    if active or (lean and (lean.get("worker") or {}).get("session_id")):
+        unmet.append("worker and reviewer assignments must be reconciled before closeout")
     pending = pending_sync_ids(observed)
     if pending:
         unmet.append(f"documentation synchronization pending: {', '.join(pending)}")
-    active = _count_slots(observed)
-    if active:
-        unmet.append("worker and reviewer assignments must be reconciled before closeout")
     if unmet and not manual:
         raise AidfError("closeout gates not satisfied", unmet=unmet)
+    if lean and not manual and not lean.get("accepted_at"):
+        from .progress import transition
+        with mutate(pkg) as state:
+            require_state_revision(state, observed)
+            at = state["lean"]["accepted_at"] = acceptance.get("at") or now_iso(precise=True)
+            for task_id, task in state["tasks"].items():
+                transition(state, task_id, "done", head, completed_at=at)
+                task["completed_at"] = at
+        observed = load_state(pkg)
+        if pending := pending_sync_ids(observed):
+            return {"ok": True, "execution_id": execution_id, "status": observed["status"],
+                    "action": "sync", "pending_sync": pending}
     decision = ({"reason": override_reason.strip(), "previous_status": observed["status"],
                  "unmet": unmet, "checkpoint_verified": checkpoint_verified}
                 if manual else None)
@@ -1306,7 +1396,11 @@ def retain_evidence(ctx: Ctx, pkg: Path, state: dict, evidence_dir: Path, status
         cancelled = [event for event in state["history"] if event["event"] == "integration-intent-cancelled"]
         if cancelled:
             summary["cancelled_merge_intents"] = cancelled
+        if lean := state.get("lean"):
+            summary.update(execution_strategy="lean", lean_version=lean["version"])
         for task_id, task in state["tasks"].items():
+            if lean:
+                summary["tasks"][task_id]["progress"] = task["progress"]
             summary["tasks"][task_id].update(attempt_history=task["attempt_history"], evidence=task["evidence"],
                                               integration_commit=task["integration_commit"],
                                               integration_tree=task["integration_tree"])
@@ -1371,7 +1465,11 @@ def _cleanup_worktrees(ctx: Ctx, pkg: Path, state: dict) -> list[dict]:
         raise AidfError("refusing cleanup: reconcile the pending integration first")
     worktrees = pkg / "execution/worktrees"
     expected = {worktrees / f"{task_id}-{a['attempt_id']}": a["branch"]
-                for task_id, task in state["tasks"].items() for a in task["attempt_history"]}
+                for task_id, task in state["tasks"].items() for a in task["attempt_history"] if not state.get("lean")}
+    if worker := (state.get("lean") or {}).get("worker"):
+        if worker["session_id"]:
+            raise AidfError("refusing cleanup: confirm the Lean session stopped and close it first")
+        expected[worktrees / "worker"] = worker["branch"]
     if integration["branch"]:
         expected[worktrees / "integration"] = integration["branch"]
     if worktrees.is_symlink() or worktrees.resolve() != worktrees:
@@ -1435,6 +1533,8 @@ def _cleanup(ctx: Ctx, execution_id: str, *, abandon: bool, confirm: str | None,
     if state_path(pkg).is_file():
         state = load_state(pkg)
     status = state["status"] if state else "draft"
+    if state and state.get("lean") and (abandon or (state.get("closeout") or {}).get("override")):
+        raise AidfError("Lean cleanup requires normal acceptance and closeout; preserve this package and its checkout")
     worktrees = []
     if not abandon:
         if status != "completed" or not state.get("closeout"):
@@ -1528,7 +1628,9 @@ def status_summary(ctx: Ctx, execution_id: str | None) -> dict:
         "ok": True, "execution_id": execution_id, "mode": mode, "status": state["status"],
         "plan_revision": state["plan_revision"], "next_action": state["next_action"],
         "blocker": state["blocker"],
+        **({"execution_strategy": "lean", "lean_version": state["lean"]["version"]} if state.get("lean") else {}),
         "tasks": {tid: {"phase": t["phase"], "fix": f"{t['attempts']['fix']}/{t['attempts']['max_fix']}",
+                        **({"progress": t["progress"]} if state.get("lean") else {}),
                         **({"blocker": t["blocker"]} if t["blocker"] else {})}
                   for tid, t in ((tid, state["tasks"][tid]) for tid in state["task_order"])},
         "pending_sync": [s["id"] for s in state["pending_sync"] if s["status"] == "pending"],

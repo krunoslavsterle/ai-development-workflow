@@ -402,15 +402,15 @@ with patch("aidf_lib.tasks._finish_intent", side_effect=RuntimeError("fixture st
         retained = json.loads((self.project / closed["evidence_ref"]).read_text(encoding="utf-8"))
         self.assertEqual(retained["cancelled_merge_intents"], history)
 
-    def test_submit_rejects_out_of_scope_history_and_stale_attempt(self):
+    def test_submit_rejects_protected_history_and_stale_attempt(self):
         execution_id, package = self.start_parallel()
         first = self.reserve(execution_id, "F")
         self.bind_worker(execution_id, first, "W1")
-        self.worker_commit(first, "outside.txt")
-        self.validation_receipt(package, "F", first["cwd"], attempt=1)
+        self.worker_commit(first, ".ai-framework/changed-policy.txt")
         _, refused = self.aidf("task", execution_id, "F", "submit", "--attempt", "1", expected_code=1)
-        self.assertEqual(refused["paths"], ["outside.txt"])
-        self.aidf("task", execution_id, "F", "block", "--attempt", "1", "--reason", "scope",
+        self.assertEqual(refused["paths"], [".ai-framework/changed-policy.txt"])
+        self.aidf("run-validation", execution_id, "F", "--attempt", "1", expected_code=1)
+        self.aidf("task", execution_id, "F", "block", "--attempt", "1", "--reason", "protected policy",
                   "--next-action", "replace writer", "--writer-stopped")
         self.aidf("task", execution_id, "F", "unblock", "--attempt", "1")
         second = self.reserve(execution_id, "F")
@@ -420,7 +420,38 @@ with patch("aidf_lib.tasks._finish_intent", side_effect=RuntimeError("fixture st
         _, refused = self.aidf("task", execution_id, "F", "submit", "--attempt", "1", expected_code=1)
         self.assertIn("stale", refused["error"])
         self.assertEqual(state_path.read_bytes(), observed)
-        self.assertTrue((Path(first["cwd"]) / "outside.txt").exists())
+        self.assertTrue((Path(first["cwd"]) / ".ai-framework/changed-policy.txt").exists())
+
+    def test_task_oriented_increment_can_change_unlisted_source_and_move_context(self):
+        execution_id, package = self.parallel_increment()
+        manifest_path = package / "manifest.yaml"
+        manifest = yaml.safe_load(manifest_path.read_text())
+        observer = next(task for task in manifest["tasks"] if task["id"] == "B")
+        observer.update(read_only=True, scope=[])
+        self.write_yaml(manifest_path, manifest)
+        self.aidf("prepare", execution_id)
+        self.aidf("package", execution_id, "start")
+        first = self.reserve(execution_id, "F")
+        self.bind_worker(execution_id, first, "W1")
+        root = Path(first["cwd"])
+        (root / "app.txt").rename(root / "renamed.txt")
+        commit = self.worker_commit(first, "src/contract.txt")
+        self.aidf("run-validation", execution_id, "F", "--attempt", "1")
+        self.aidf("task", execution_id, "F", "submit", "--attempt", "1")
+        self.aidf("task", execution_id, "F", "integrate", "--attempt", "1")
+        dependent = self.reserve(execution_id, "A")
+        self.assertEqual(dependent["unavailable_project_context"], ["project:app.txt"])
+        self.assertTrue((Path(dependent["cwd"]) / "renamed.txt").is_file())
+        state = self.read_state(package)
+        self.assertEqual(state["plan_revision"], "1")
+        self.assertEqual(state["tasks"]["F"]["attempt_history"][0]["worker_commit"], commit)
+        self.assertEqual(state["tasks"]["F"]["worker_session"], "W1")
+        observation = self.reserve(execution_id, "B")
+        self.assertTrue(observation["read_only"])
+        self.bind_worker(execution_id, observation, "observer")
+        self.worker_commit(observation, "unexpected.txt")
+        _, refused = self.aidf("task", execution_id, "B", "submit", "--attempt", "1", expected_code=1)
+        self.assertIn("read-only", refused["error"])
 
     def test_cleanup_refuses_unfinished_package_and_wrong_abandon_confirmation(self):
         execution_id, package = self.standalone()

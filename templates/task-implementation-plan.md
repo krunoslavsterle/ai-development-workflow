@@ -13,4 +13,4 @@
 
 - [ ] AC1 — <observable behavior, check name or manual procedure, owner and expected evidence>
 
-<!-- The manifest supplies identity, dependencies, write scope, context, role, skills and validation routing. -->
+<!-- The manifest supplies identity, dependencies, optional path hints, context, role, skills and validation routing. -->

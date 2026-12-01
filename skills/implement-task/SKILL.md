@@ -17,7 +17,7 @@ standards and verify the relevant code before changing it.
 
 For a reserved Increment attempt, confirm your actual session ID, cwd, model and effort using the native surface or report any unavailable field. Keep startup read-only and wait for the orchestrator's registration confirmation before writing in the assigned checkout.
 
-Implement the acceptance criteria and required tests within scope. If a necessary edit is outside the brief's scope, give the orchestrator the exact paths and reason, and wait for an updated brief before editing them. Make routine implementation decisions within the approved contract. Report missing contracts and contradictions in the result. Leave planning, execution transitions and Git history changes to the orchestrator or user.
+Implement the acceptance criteria and required tests within the approved functional scope. The proposed steps and file list are guidance, not a write allowlist. Change any needed project source or test files and adapt the approach in the same assignment without asking for a revised plan. Record significant deviations in the normal result. Stop before changing requirements, explicit restrictions, security contracts or required gates. Respect read-only assignments and do not edit the installed framework or execution state. Report missing contracts and contradictions in the result.
 
 For a fix in the same session, use the supplied finding IDs and review reference. For a replacement session, use the specification, relevant context and checkpoint in the brief. A validation finding can refer to a failed step or log. Report disputed findings with the violated or contradicted requirement.
 
@@ -55,6 +55,5 @@ result_ref: <result_ref>
 
 Use `blocked` with a brief `blockers` list for a missing requirement, unavailable tool or unresolved issue.
 
-If the brief contains `repair`, implement its approved responsibility and scope. The first
-part records the red test before applying its fix. Each part verifies its assigned checks.
+If the brief contains `repair`, implement its approved responsibility. Suggested repair paths are advisory; the separate regression-only evidence boundary still applies. The first part records the red test before applying its fix. Each part verifies its assigned checks.
 The orchestrator runs the shared green command after every part has integrated.

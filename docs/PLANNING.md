@@ -116,12 +116,9 @@ Required: `schema_version`, `framework_version` (same major as installed), `mode
 
 Each task has a unique `id` matching `[A-Za-z0-9_-]`, an in-package
 `specification` and a declared `workstream`. Every ID in `depends_on` has a
-reason in `dependency_reasons`. The DAG must be acyclic. Use exact paths or
-directory prefixes ending in `/` for `scope`. Tasks that can run independently
-need disjoint scopes, including when they become ready at different times.
-Use `read_only: true` with an empty scope for a task that makes no repository changes.
+reason in `dependency_reasons`. The DAG must be acyclic. Optional `scope` entries (exact paths or directory prefixes ending in `/`) are suggested starting points, not write permissions. For parallel tasks, overlapping hints produce a planning warning; coordinate actual shared edits before integration. Use `read_only: true` without write hints for a task that makes no repository changes.
 
-Select `required_context` and `optional_context` per task. Identify each skill
+Select `required_context` and `optional_context` per task. List binding project documents (security rules, API contracts, mandatory project policies) in both `required_context` and `pinned_context`, e.g. `pinned_context: [project:docs/security.md]`. These files must match the approved content in the assigned checkout and at final acceptance. Ordinary source entrypoints stay editable. Existing plans with project contracts should explicitly classify them; package-local required documents remain pinned by default. Identify each skill
 by name and project-relative `SKILL.md` path, and record its path and task-specific
 reason in `skills`. Use `checks` for step names from the resolved
 `validation_profile`. If omitted, checks default to the profile's non-closeout
@@ -157,11 +154,7 @@ specification and `spec_sha256`, context paths and identities, assigned skills,
 resolved `validation_steps` and the attempt's result path.
 
 Resolve package references from the canonical package and project references
-and skills from the assigned worktree. Package context uses
-`sha256:<digest>`. Project references and skills use `git-blob:<OID>` from
-`repository.base_commit`. Verify required inputs and their identities before
-dispatch. If the runtime cannot read the canonical package, transfer only the
-assigned inputs and verify their SHA-256s before dispatch.
+and skills from the assigned worktree. Canonical package context and assigned skills remain pinned. `git-blob:<OID>` records project context at `repository.base_commit`; normal editable project files are read at their current checkout path. If an entrypoint moved, inspect the current code or refer to the baseline rather than refreshing the plan. If the runtime cannot read the canonical package, transfer only the assigned inputs and verify their SHA-256s before dispatch.
 
 ## Approval and preparation
 
@@ -183,8 +176,7 @@ changes an approved contract, hold affected work. Record the decision and its
 source in the affected specifications or required context, update source references,
 increment `source.plan_revision`, record approval for the revised plan and run
 `aidf prepare <id> --refresh` before dispatching or resuming affected work.
-Record approvals that change the task's contract or allowed paths in the prepared
-package before authorizing affected writes. New tasks are added; untouched pending tasks are
+Changing the implementation approach or touching unlisted files within approved functional scope does not require a plan change, reapproval, a new package or a new session. Record material technical deviations in the normal result. New tasks are added; untouched pending tasks are
 removed when dropped from the plan. Tasks with progress remain in the package. A changed
 task contract or routing reopens affected tasks and their dependents. Attempt counters and
 retry budgets carry forward. Changed plan inputs require a new revision.

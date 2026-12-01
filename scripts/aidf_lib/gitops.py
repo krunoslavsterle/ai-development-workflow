@@ -262,11 +262,18 @@ def prepare_merge(root: Path, *, before: str, worker_commit: str, scratch_path: 
 
 
 def inspect_merge(integration_root: Path, *, branch: str, before: str,
-                  candidate_commit: str) -> Literal["pending", "applied", "diverged"]:
+                  candidate_commit: str, fast_forward: bool = False) -> Literal["pending", "applied", "diverged"]:
     """Classify the integration checkout by its exact branch and HEAD commit."""
     root = _checkout_root(integration_root)
     ref = _branch_ref(root, branch)
-    _candidate_parents(root, before, candidate_commit)
+    if fast_forward:
+        _require_commit(root, candidate_commit)
+        _require_commit(root, before)
+        ancestry = _run_git(root, "merge-base", "--is-ancestor", before, candidate_commit, env=GIT_CHECKOUT_ENV)
+        if before == candidate_commit or ancestry.returncode != 0:
+            raise AidfError("Lean candidate must advance from the recorded integration head")
+    else:
+        _candidate_parents(root, before, candidate_commit)
     actual_branch = _checkout_git(root, "symbolic-ref", "--quiet", "HEAD", check=False).strip()
     if actual_branch != ref:
         return "diverged"
@@ -278,10 +285,12 @@ def inspect_merge(integration_root: Path, *, branch: str, before: str,
     return "diverged"
 
 
-def advance_integration(integration_root: Path, *, branch: str, before: str, candidate_commit: str) -> str:
+def advance_integration(integration_root: Path, *, branch: str, before: str, candidate_commit: str,
+                        fast_forward: bool = False) -> str:
     """With the caller holding the integration lock, apply the saved candidate once."""
     root = _checkout_root(integration_root)
-    status = inspect_merge(root, branch=branch, before=before, candidate_commit=candidate_commit)
+    status = inspect_merge(root, branch=branch, before=before, candidate_commit=candidate_commit,
+                           fast_forward=fast_forward)
     if status == "diverged":
         raise AidfError("integration checkout diverged from the saved intent", expected_branch=branch,
                         before=before, candidate_commit=candidate_commit)
@@ -289,7 +298,8 @@ def advance_integration(integration_root: Path, *, branch: str, before: str, can
     if status == "pending":
         _checkout_git(root, *NO_GIT_HOOKS, "merge", "--ff-only", "--no-edit",
                       "--no-overwrite-ignore", "--no-autostash", "--no-verify-signatures", candidate_commit)
-        if inspect_merge(root, branch=branch, before=before, candidate_commit=candidate_commit) != "applied":
+        if inspect_merge(root, branch=branch, before=before, candidate_commit=candidate_commit,
+                         fast_forward=fast_forward) != "applied":
             raise AidfError("integration did not reach the saved candidate", candidate_commit=candidate_commit)
     # The integration branch now keeps the object reachable.
     hold_ref = f"{MERGE_CANDIDATE_REFS}/{candidate_commit}"

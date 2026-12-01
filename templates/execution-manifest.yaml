@@ -5,6 +5,7 @@ schema_version: 2
 framework_version: "{{FRAMEWORK_VERSION}}"
 
 mode: increment
+# execution_strategy: lean            # opt-in for the isolated single-worker experiment; omitted = task
 execution_id: "{{EXECUTION_ID}}"
 title: "{{TITLE}}"
 
@@ -45,7 +46,7 @@ tasks:
     workstream: core
     depends_on: []
     dependency_reasons: {}            # e.g. {T00: defines the consumer contract}
-    scope: []                         # required for write tasks, e.g. [src/render.py, tests/export/]
+    scope: []                         # optional path hints, e.g. [src/render.py, tests/export/]
     # read_only: true                 # only for tasks that make no repository changes
     skills: []                        # e.g. [{path: .agents/skills/example/SKILL.md, reason: review the query contract}]
     # checks: [build, test]           # step names in the assigned validation profile

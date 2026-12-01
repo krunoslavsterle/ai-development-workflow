@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from . import gitops, packages
 from .common import AidfError, now_iso, safe_join
+from .manifest import owns_path
 from .repairs import preserved_findings
 from .state import check_package_running, load_state, mutate, record, set_phase
 from .validation import _task_target, bound_validation_guard, integration_target, run_step
@@ -122,6 +123,11 @@ def _consult_or_withdraw(ctx, pkg, state, review, finding, action, opts) -> dict
             if last_finding and task["phase"] == "blocked":
                 if any(a.get("writer_unconfirmed") for a in task["attempt_history"]):
                     raise AidfError("confirm that the fix writer stopped before withdrawing the last finding")
+                if lean := current.get("lean"):
+                    from .tasks import _attempt_checkout, _current_attempt
+                    _, head = _attempt_checkout(ctx, pkg, _current_attempt(current, task_id))
+                    if head != lean["worker"]["head"]:
+                        raise AidfError("preserve or reconcile unsubmitted Lean fix commits before withdrawal")
                 prior = next(a for a in reversed(task["attempt_history"]) if a["phase"] == "integrated")
                 worker_tree = gitops.git(ctx.root, "rev-parse", f"{prior['worker_commit']}^{{tree}}").strip()
                 task.update(current_attempt=prior["attempt_id"], current_snapshot=worker_tree,
@@ -131,7 +137,11 @@ def _consult_or_withdraw(ctx, pkg, state, review, finding, action, opts) -> dict
             refresh_resolution_status(current)
             if last_finding and task["phase"] != "integrated":
                 set_phase(current, task_id, task, "integrated", "finding-withdrawn")
-                task.update(next_action="integrated", completed_at=now_iso())
+                if current.get("lean"):
+                    from .progress import transition
+                    prior = next(a for a in task["attempt_history"] if a["attempt_id"] == task["current_attempt"])
+                    transition(current, task_id, "implemented", prior["worker_commit"])
+                task.update(next_action="integrated", completed_at=None if current.get("lean") else now_iso())
                 if all(t["phase"] == "integrated" for t in current["tasks"].values()):
                     current["completion_snapshot"] = integration["commit"]
             record(current, "finding-withdraw", task_id, finding=finding_id, **withdrawal)
@@ -207,8 +217,10 @@ def _amended_verification(ctx, pkg, state, finding_id, amendment, action, opts):
                 red.get("status") == "failed" and red.get("attempt_id") == attempt_id):
             raise AidfError("the first approved repair attempt may record its failing test only once")
         from .tasks import _attempt_diff
-        _attempt_diff(target.checkout, attempt["base_commit"], target.commit,
-                      {"scope": amendment["regression_scope"], "read_only": False})
+        paths = _attempt_diff(target.checkout, attempt["base_commit"], target.commit)
+        outside = [path for path in paths if not any(owns_path(scope, path) for scope in amendment["regression_scope"])]
+        if outside:
+            raise AidfError("red proof must stay within its approved regression-only paths", paths=outside)
         return target, command, "amendment_red"
     if attempt_id is not None or not all(task["phase"] == "integrated" for task in state["tasks"].values()):
         raise AidfError("run the shared green verification after all repair parts have been integrated")

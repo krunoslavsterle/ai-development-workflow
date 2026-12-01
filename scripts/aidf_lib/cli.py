@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+from json import JSONDecodeError, loads
 
 from . import framework_version, gitops
 from .common import AidfError, dump, load_yaml_file
@@ -108,6 +109,7 @@ def build_parser() -> argparse.ArgumentParser:
     ses.add_argument("--model")
     ses.add_argument("--reasoning")
     ses.add_argument("--close", metavar="SESSION_ID")
+    ses.add_argument("--writer-stopped", action="store_true", help="runtime confirmed the Lean writer stopped")
     ses.add_argument("--attempt", type=int)
     ses.add_argument("--cwd", help="absolute working directory confirmed by the runtime")
     ses.add_argument("--review-id", help="current integration review ID")
@@ -149,7 +151,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sync = sub.add_parser("sync", help="documentation synchronization records")
     sync.add_argument("execution_id")
-    sync.add_argument("action", choices=["add", "done", "list"])
+    sync.add_argument("action", choices=["add", "done", "list", "check"])
+    sync.add_argument("--observed", help="JSON read-back of a Lean progress row")
     sync.add_argument("--item")
     sync.add_argument("--task")
     sync.add_argument("--id", dest="sync_id")
@@ -314,7 +317,8 @@ def dispatch(args) -> dict:
         return task_event(ctx, args.execution_id, tasks, event, opts)
     if cmd == "session":
         return set_session(ctx, args.execution_id, args.task, args.role, args.session_id, args.model,
-                           args.reasoning, args.close, attempt=args.attempt, cwd=args.cwd, review_id=args.review_id)
+                           args.reasoning, args.close, attempt=args.attempt, cwd=args.cwd, review_id=args.review_id,
+                           writer_stopped=args.writer_stopped)
     if cmd == "package":
         return package_event(ctx, args.execution_id, args.event, reason=args.reason, next_action=args.next_action,
                              ref=args.ref, manual_checks=args.manual_check, allow_conflicts=args.allow_conflicts)
@@ -329,8 +333,14 @@ def dispatch(args) -> dict:
         return finding_event(ctx, args.execution_id, args.finding_id, args.action,
                              {**vars(args), "command": args.verification_command})
     if cmd == "sync":
+        try:
+            observed = loads(args.observed) if args.observed else None
+        except JSONDecodeError as exc:
+            raise AidfError("--observed requires a JSON object") from exc
+        if args.observed and not isinstance(observed, dict):
+            raise AidfError("--observed requires a JSON object")
         return sync_event(ctx, args.execution_id, args.action, item=args.item, task=args.task,
-                          sync_id=args.sync_id, ref=args.ref)
+                          sync_id=args.sync_id, ref=args.ref, observed=observed)
     if cmd == "snapshot":
         return snapshot_cmd(ctx, args.execution_id, args.task)
     if cmd == "diff":

@@ -121,7 +121,9 @@ Useful helper commands (`docs/HELPER.md`):
 The simplest sufficient mode is preferred; a Direct change that grows switches to
 Standalone. The Increment coordinator reserves ready tasks into separate worktrees up to the
 configured project and runtime limits. Each dependency becomes ready after its predecessor's
-integration checkpoint.
+integration checkpoint. A new increment can explicitly opt into the isolated
+[Lean pilot](docs/LEAN_PILOT.md): one worker checkout and native session, with task
+checkpoints before the shared final review.
 Rules: `docs/WORKFLOW.md`.
 
 ## How it saves tokens without losing quality

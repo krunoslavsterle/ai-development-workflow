@@ -46,7 +46,7 @@ After prepare, execution uses the approved manifest, task specifications and con
 | `task <exec> T start` or `fix-start` | Reserves a slot and returns an attempt, cwd, branch, base commit, approved inputs and result path. |
 | `session <exec> --task T --attempt N --id ID --cwd PATH --model MODEL --reasoning EFFORT` | Registers the worker's confirmed runtime checkout and profile. |
 | `run-validation <exec> T --attempt N` | Runs assigned steps in the attempt's checkout and records evidence for the selected commit. |
-| `task <exec> T submit --attempt N` | Requires a clean checkout, committed scoped changes, matching result front matter and passing assigned checks. |
+| `task <exec> T submit --attempt N` | Requires a clean checkout, committed changes respecting protected paths and read-only assignments, matching result front matter and passing assigned checks. Suggested paths do not gate submission. |
 | `task <exec> T integrate --attempt N` | Saves merge intent and then checkpoints the exact branch commit and tree. |
 | `task <exec> T block --attempt N --reason … --next-action …` | Preserves the worktree and records the blocker. Supply `--writer-stopped` when the runtime confirms the writer stopped. |
 | `task <exec> T unblock --attempt N` | Reconciles a blocked attempt for replacement. If the writer was unconfirmed, supply `--writer-stopped` after runtime verification. |
@@ -111,7 +111,7 @@ preserve_findings: ["IR01-F02"]
 Tasks execute in order. Include the original finding owner. An existing task borrows
 its own worker and validation profile. A new task ID uses the profile and context of
 the existing task named in `like`. Omit `checks` to use the template's assigned checks.
-The amendment replaces write scope for its listed attempts only. Approval may explicitly
+The amendment defines approved repair responsibilities for its listed attempts. Its `scope` entries are suggested paths. Approval may explicitly
 carry forward other passing findings already present in the repair base. Omit a finding
 if the repair could affect its proof. Intervening integrations outside the amendment
 invalidate that carry-forward.
@@ -168,7 +168,7 @@ pending count.
 | Event | From | To | Notes |
 |---|---|---|---|
 | `start` | pending | implementing | package running, writer held, dependencies completed; returns the worker brief |
-| `submit` | implementing, fixing | awaiting_review (validating if policy `none`) | requires result file; binds snapshot; reports out-of-scope files |
+| `submit` | implementing, fixing | awaiting_review (validating if policy `none`) | requires result file; binds snapshot; reports changes beyond suggested paths without blocking them |
 | `resubmit` | awaiting_review, reviewing, validating | awaiting_review / validating | code changed after submission; aborts a running review |
 | `review-start` | awaiting_review | reviewing | snapshot must match; full or delta; returns review brief |
 | `review-pass` | reviewing | validating | matching PASS artifact and unchanged snapshot |

@@ -26,7 +26,16 @@ or sections when supported, rather than loading complete documents or revision h
 4. Integrate using `aidf task <id> <task> integrate --attempt <n>`. Its checkpoint authorizes dependent tasks. For a pending merge intent, `aidf resume <id>` reconciles the saved exact candidate.
 5. For interrupted or conflicted work, record `task … block --attempt <n> --reason … --next-action …`. Use `--writer-stopped` only after verifying the runtime writer stopped or never spawned. Unblock the old attempt and reserve a fresh attempt on the current integration base. Preserve its previous refs and local changes. A paused package retains all attempts.
 
-When a decision changes an approved contract or a task's allowed paths, hold affected writes and route the decision reference to the planner. Record the approved change in the local package and refresh the prepared revision before authorizing the worker to write in the added scope. Continue genuinely independent work when its approved inputs still apply. See [plan revisions](../../../.ai-framework/docs/PLANNING.md#plan-revisions).
+When a decision changes approved functional scope, requirements, restrictions, security contracts or required gates, hold affected writes and follow the approved [revision procedure](../../../.ai-framework/docs/PLANNING.md#plan-revisions). Do not pause, re-plan, refresh, reassign or restart a session merely because it needs other files or a different implementation approach. If parallel workers discover actual shared edits, coordinate their order using the existing integration workflow.
+
+## Lean increment (`execution_strategy: lean`)
+
+Use the same lifecycle and final candidate policy below, with the following changes to task attempts:
+
+- Give the initial worker the approved increment's `context_brief` once. Reserve one task at a time. When the helper returns `reuse_session`, verify the writer is idle, then continue that exact native session in the same `cwd`. Register the task before releasing writes; pass only the new task ID, approved inputs/checks, and any finding references. Do not fork, dispatch a new worker or create a worktree per task. Never allow two runtime writers.
+- Treat `submit` as the Git checkpoint. An `Implemented` dependency is available locally; take the next task without integration. Integrate the last checkpoint when `next` routes to it. Route fixes to the same worker, using the existing finding IDs, evidence rules, consultation limit and scope approvals. After the final review is blocked, an intermediate repair checkpoint may be integrated if needed for a separate approved scope decision.
+- After interruption or native compaction, use `resume` and the checkpoint to verify the approved revision, HEAD, dirtiness, evidence and next task. If the task already committed and its result is present, validate and retry submit rather than implementing again. Resume the known session by ID; never spawn against an unreconciled reservation. If the session is lost, block the attempt and unblock only after confirming the old writer stopped. Continue the **same attempt** in the preserved checkout with the same model/effort; see [Lean recovery](../../../.ai-framework/docs/LEAN_PILOT.md).
+- For an external package, publish progress through the checked sync queue under the approved provider protocol. Implemented is not Done. Work can continue locally during an outage, but never claim sync or closeout while writes are pending. Once gates and required acceptance are satisfied, stop and close the worker with runtime confirmation. `closeout` can first return `sync` to publish Done; then retry `closeout`.
 
 ## Final candidate
 
@@ -36,8 +45,7 @@ When a decision changes an approved contract or a task's allowed paths, hold aff
 4. If a worker cannot reproduce or fix a finding, send one bundled consultation per task to the original reviewer. Record it with `aidf finding <id> <finding> consult --session <original-reviewer> --reference <request>`. If the reviewer withdraws a finding, record `withdraw` with that session and the actual reply reference. If the task is still blocked after consultation, bring one concrete decision to the user. An additional fix assignment needs `fix-start --reason <user-decision-reference>`.
 5. Use `aidf package <id> await-acceptance` and `aidf package <id> accept --ref <reference>` when required, then follow `close-increment`.
 
-When a blocker crosses task scopes, ask once for the specific product decision and the
-repair scope. Apply the approved package-relative YAML with `aidf finding <id> <finding>
+When a blocker needs a change to the approved functional contract or a new task responsibility, ask for that decision and the repair scope. Touching a file listed under another task is not enough by itself. Apply the approved package-relative YAML with `aidf finding <id> <finding>
 amend --spec <path> --approval-ref <approval>`. Dispatch its ordered parts and verify the
 combined candidate using the same finding. Keep the approved plan revision and review
 unchanged. Explicitly carry forward a prior proof only when the approved repair does not

@@ -54,7 +54,7 @@ Identical content gives an identical snapshot ID.
 - `start` records the task baseline snapshot. Changes made before the task (unrelated user
   work) are therefore not part of the task diff.
 - `submit` records the submitted snapshot and the files changed since the baseline;
-  changes outside the optional task scope are reported.
+  changes beyond the optional path hints are reported, not blocked. Review the actual diff against the approved functional scope and contracts.
 - `review-start` refuses to start if the working tree differs from the submitted snapshot,
   and returns `git diff <baseline> <submitted>`.
 - The reviewer copies `review_metadata` from the brief into the Markdown front

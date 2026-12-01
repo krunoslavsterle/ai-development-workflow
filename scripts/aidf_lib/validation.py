@@ -428,6 +428,8 @@ def _task_target(ctx: Ctx, state: dict, task_id: str, number: int) -> Validation
         raise AidfError(f"worker commit is outside the assigned attempt history: {task_id}/{number}")
     if attempt["worker_commit"] not in (None, commit):
         raise AidfError("assigned checkout moved after implementation")
+    from .tasks import _check_worker_changes
+    _check_worker_changes(ctx, [change["path"] for change in gitops.changed_files(checkout, attempt["base_commit"], commit)])
     return ValidationTarget(checkout, branch, commit, tree, state["plan_revision"], task_id, number)
 
 

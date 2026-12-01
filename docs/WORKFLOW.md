@@ -31,6 +31,8 @@ explicitly. Read-only research or advice starts no workflow.
 Selection criteria: complexity, scope, risk, number of technical responsibilities, required
 validation and approval procedures.
 
+In every mode, the approved functional scope, requirements, restrictions, security contracts and mandatory project gates are binding. Suggested paths and implementation steps are not. The implementer can change necessary files or adapt the solution within scope without a new approval, plan, package or session. In Direct mode this does not create a package or trigger a mode change by itself.
+
 ### Direct Mode rules
 
 - No planner, orchestrator, package or provider task.
@@ -51,8 +53,8 @@ requires one.
 
 ### Increment Mode
 
-1. Plan the dependency graph and exact write scopes. Pin task specifications, project
-   references, skills, checks and the Git baseline.
+1. Plan the dependency graph and task responsibilities. Pin specifications, project
+   references, skills, checks and the Git baseline. Suggest likely files if useful.
 2. Approve the plan according to project policy, then validate and prepare the canonical
    package. Start it from the coordinating checkout.
 3. Reserve ready tasks up to the available project and runtime slots. Record the attempt,
@@ -75,7 +77,7 @@ Direct uses applicable project checks.
 |---|---|---|---|
 | Planner | `planner` | analysis, plan, tasks, context, package | implements project code, makes unapproved product decisions |
 | Orchestrator | Main session | preflight, delegation, state, validation runs, retries, sync, closeout | implements or reviews when those roles are required, retells reports |
-| Worker | `worker-weak`, `worker-strong`, project worker extensions | implementation, tests, worker validation, result file | widens scope, re-plans, queries the provider |
+| Worker | `worker-weak`, `worker-strong`, project worker extensions | implementation decisions within functional scope, tests, worker validation, result file | changes functional scope or contracts without approval, re-plans, queries the provider |
 | Reviewer | `reviewer`, project reviewer extensions | independent decision and findings for the assigned candidate or Standalone task | edits code, re-plans |
 
 Role instructions describe agent behaviour. Enforce access and isolation through the
