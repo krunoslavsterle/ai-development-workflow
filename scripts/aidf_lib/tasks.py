@@ -424,7 +424,7 @@ def task_event(ctx: Ctx, execution_id: str, task_ids: list[str], event: str, opt
         brief = _increment_task_event(ctx, pkg, execution_id, task_ids, event, opts)
         # A continuing native writer can claim its next checkpoint itself. The
         # first handoff and recovery still require a real registration receipt.
-        if event == 'start' and opts.get('reuse_session') and brief.get('reuse_session') == opts['reuse_session']:
+        if event in ('start', 'fix-start') and opts.get('reuse_session') and brief.get('reuse_session') == opts['reuse_session']:
             worker = (load_state(pkg).get('lean') or {}).get('worker') or {}
             if worker.get('session_id') == opts['reuse_session'] and Path.cwd().resolve() == Path(brief['cwd']):
                 _bind_increment_worker(ctx, pkg, execution_id, brief['task'], worker['session_id'],
