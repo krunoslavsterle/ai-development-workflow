@@ -97,7 +97,8 @@ Use the execute-standalone skill to fix invoice total rounding (customer report 
 Use the plan-increment skill for INC-007 from docs/tasks/INC-007.md.
 # Review and approve the draft, then authorize execution.
 Use the execute-increment skill for INC-007.
-# The execution skill routes closeout when all gates are satisfied.
+# Select the model and open the branch/worktree yourself before executing.
+# Once implementation is complete, manually invoke review-increment in a separate session.
 ```
 
 For new increments use Git, native build/test commands and optionally `aidf note INC-007 "what changed"` or `aidf notes INC-007`. None grants permission to proceed. The following commands are **only for historical managed packages** (`docs/HELPER.md`):
@@ -116,7 +117,7 @@ For new increments use Git, native build/test commands and optionally `aidf note
 |---|---|---|
 | Direct | small, clear changes | current session + project validation; no package |
 | Standalone | significant self-contained work outside an increment | `task.md` package, worker, independent review, validation, closeout |
-| Increment | planned unit with several related tasks | one continuous writer, optional helpers, combined validation, independent review and required acceptance |
+| Increment | planned unit with several related tasks | direct implementation in the selected session/model; manual `review-increment`; no orchestrator or subagents |
 
 The simplest sufficient mode is preferred; a Direct change that grows switches to
 Standalone. New increments do not use a package state machine. Historical packages created under the [Lean pilot](docs/LEAN_PILOT.md) keep their pinned protocol; do not silently migrate them while a writer is active.

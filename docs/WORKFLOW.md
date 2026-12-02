@@ -2,7 +2,7 @@
 
 ## Current increment workflow
 
-Plan once, hand the approved increment to one persistent writer, implement and repair in one intended checkout, validate and independently review the combined candidate, obtain required acceptance and report delivery. No CLI command is mandatory. Git is the record of code, and actual test outputs and reviewer findings are evidence. Native commands remain fully supported even when a helper fails. Optional checkout-local notes do not own work or authorize transitions. See the installed plan-, execute- and close-increment skills for this default.
+The user invokes planning, execution and review manually, with the selected model in each session. Execute directly without orchestration or subagents in the checkout the user opened. The user alone creates or switches branches and worktrees. Validate the combined candidate, then use `review-increment` in a separate session for independence, and obtain required acceptance. No CLI command is mandatory. Git is the record of code, and actual test outputs and reviewer findings are evidence. Native commands remain fully supported even when a helper fails. Optional checkout-local notes do not own work or authorize transitions. See the installed plan-, execute- and close-increment skills for this default.
 
 ## Historical managed protocol
 
