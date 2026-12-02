@@ -1,8 +1,15 @@
 ---
 name: close-increment
-description: Report and deliver the actual reviewed candidate without an AIDF state transition.
+description: Merge an approved increment into local main, delete its branch, close it in Salt, and remove its local AIDF artifacts.
 ---
 
 # Close increment
 
-Run only when the user asks, directly in the current session. Do not start subagents, change models, or create, switch or remove branches or worktrees. Identify the final Git SHA, required checks and actual outcomes, independent review and disposition of findings. Resolve failures in the same checkout; never substitute a helper receipt for evidence. Honor project-required human acceptance and publish only when authorized. Preserve work and evidence. Record provider updates separately; if unavailable report technical completion and outstanding sync separately, never claim remote acknowledgment. No `aidf closeout`, cleanup, writer release, task status or state file is required for new increments. Historical package closeout remains available under its original protocol.
+Run only when the user explicitly invokes this skill. Close the named, accepted increment. Use the existing `main` checkout and verify it has no uncommitted changes. Resolve the exact local increment branch and Salt record from the request and project protocol. If the branch is still checked out, ask the user to release it; do not switch branches or remove worktrees yourself.
+
+1. Merge the increment branch into local `main` using ordinary Git. Verify its tip is included in `main`. If there is a conflict, stop and report it; do not force, reset or overwrite unrelated work.
+2. Delete only the merged local increment branch with `git branch -d`. Never force-delete a branch or delete its remote counterpart.
+3. Mark the exact increment Done in Salt using the current project schema and workspace rules. Preserve unrelated records and fields. Read back the update; if Salt is unavailable, report it as pending without undoing the Git operations.
+4. Remove only local, untracked files that AIDF created specifically for this increment, such as its checkout-local notebook or leftover scratch files. Do not remove shared directories, retained review or validation evidence, project files or artifacts for other increments. Leave files whose ownership is unclear alone.
+
+Report the result of these four operations. No tests, review, publication of Git refs, deployment or other cleanup. Record the increment tip and resulting `main` SHA in the result. On a retry, use the prior result or an unambiguous Git record to confirm an already merged and deleted branch, then continue remaining steps without recreating it.
