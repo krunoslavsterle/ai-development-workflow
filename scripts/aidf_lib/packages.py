@@ -990,8 +990,10 @@ def pending_sync_ids(state: dict) -> list[str]:
 
 
 def attempt_evidence_issues(ctx: Ctx, task: dict, route: dict, attempt: dict, commit: str, tree: str) -> list[str]:
-    if attempt.get('lean') and not attempt.get('finding_ids') and 'repair_checks' not in attempt:
-        return []  # Ordinary Lean checkpoints defer their assigned checks to the candidate gate.
+    if attempt.get('lean') and 'repair_checks' not in attempt:
+        # Broad task suites belong to the combined candidate even on a fix.
+        # submit separately enforces each assigned finding's proof at this HEAD.
+        return []
     checks = attempt.get("repair_checks", route.get("original_checks", route["checks"]))
     steps = [step for step in task_gate_steps(ctx.cfg, task) if step["name"] in checks]
     if not steps:
