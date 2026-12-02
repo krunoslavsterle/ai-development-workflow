@@ -77,13 +77,5 @@ if [[ "$REF" =~ ^v[0-9] ]] && [ "v$(cat "$STAGING/source/VERSION")" != "$REF" ];
   echo "warning: tag $REF does not match VERSION $(cat "$STAGING/source/VERSION") in that revision" >&2
 fi
 
-INSTALLER="$STAGING/source/installer/install.py"
-# Use the current checkout's installer for legacy payloads so rollback can read
-# newer managed paths and still applies the current unfinished-package guard.
-canonical_agents=("$STAGING/source/agents/"*.yaml)
-if [ "$MODE" = update ] && [ ! -e "${canonical_agents[0]}" ] && [ ! -L "${canonical_agents[0]}" ]; then
-  INSTALLER="$STAGING/rollback-installer.py"
-  git -C "$FRAMEWORK_DIR" show HEAD:installer/install.py > "$INSTALLER"
-fi
-python3 "$INSTALLER" --source "$STAGING/source" --target "$TARGET" --mode "$MODE" \
+python3 "$STAGING/source/installer/install.py" --source "$STAGING/source" --target "$TARGET" --mode "$MODE" \
   --revision "$REVISION" --ref "$REF" ${EXTRA[@]+"${EXTRA[@]}"}

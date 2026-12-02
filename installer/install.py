@@ -44,7 +44,6 @@ PROJECT_OWNED = {".codex/config.toml", PROJECT_CONFIG_REL, "AGENTS.md", MANIFEST
 BOOTSTRAP = (
     ("templates/project.yaml", PROJECT_CONFIG_REL),
     ("templates/AGENTS.md", "AGENTS.md"),
-    ("templates/codex-config.toml", ".codex/config.toml"),
 )
 SKIP_PARTS = {"__pycache__", ".gitkeep", ".DS_Store"}
 
@@ -86,98 +85,9 @@ def check_dest(target: Path, rel: str) -> Path:
 
 # --------------------------------------------------------------------------- source
 
-def toml_string(value: str) -> str:
-    return json.dumps(value, ensure_ascii=False).replace("\x7f", r"\u007f")
-
-
-def render_codex_agent(agent: dict, shared_skills: list[str]) -> str:
-    fields = {"name": agent["name"], "description": agent["description"],
-              "developer_instructions": agent["instructions"]}
-    for source, native in (("model", "model"), ("reasoning", "model_reasoning_effort")):
-        if source in agent:
-            fields[native] = agent[source]
-    lines = [f"{key} = {toml_string(value)}" for key, value in fields.items()]
-    # Codex inherits the catalog and supports per-role exclusions. Keep project
-    # skills and the parent configuration for the assigned AIDF skills.
-    disabled_skills = [f"  {{ name = {toml_string(skill)}, enabled = false }},"
-                       for skill in shared_skills if skill not in agent["skills"]]
-    if disabled_skills:
-        lines.extend(("", "skills.config = [", *disabled_skills, "]"))
-    return "\n".join(lines) + "\n"
-
-
-def render_pi_agent(agent: dict, documentation_server: str | None) -> str:
-    lines = ["---", f'name: "{agent["name"]}"', "description: |-"]
-    # Pi's frontmatter parser supports literal blocks and reads quoted scalars
-    # without decoding YAML escapes.
-    lines.extend(f"  {line}" for line in agent["description"].strip().split("\n"))
-    lines.extend(("inheritProjectContext: true", "inheritSkills: false"))
-    if agent["name"] == "planner" and documentation_server:
-        lines.append(f'tools: "read, bash, edit, write, mcp:{documentation_server}"')
-    if agent["skills"]:
-        lines.append(f'skills: "{", ".join(agent["skills"])}"')
-    if "model" in agent:
-        lines.extend(("model: |-", f'  {agent["model"]}'))
-    if "reasoning" in agent:
-        lines.append(f'thinking: {agent["reasoning"]}')
-    lines.extend(("---", "", agent["instructions"]))
-    return "\n".join(lines)
-
-
-def collect_agents(source: Path, paths: list[Path], documentation_server: str | None) -> dict[str, dict]:
-    try:
-        import yaml
-    except ImportError as exc:
-        raise InstallError("PyYAML is required to generate agent definitions") from exc
-    shared_skills = sorted(path.parent.name for path in (source / "skills").glob("*/SKILL.md"))
+def collect_source(source: Path) -> dict[str, dict]:
     files = {}
-    required = {"name", "description", "instructions", "skills"}
-    optional = {"model", "reasoning"}
-    for path in paths:
-        try:
-            agent = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, yaml.YAMLError) as exc:
-            raise InstallError(f"cannot read {path.relative_to(source)}: {exc}") from exc
-        label = path.relative_to(source)
-        if not isinstance(agent, dict) or not required <= agent.keys() <= required | optional:
-            raise InstallError(f"{label}: expected name, description, instructions, skills, and optional model and reasoning")
-        for key in agent.keys() - {"skills"}:
-            if not isinstance(agent[key], str) or not agent[key].strip():
-                raise InstallError(f"{label}: {key} must be a nonempty string")
-        name = agent["name"]
-        if name != path.stem or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):
-            raise InstallError(f"{label}: name must be a lowercase slug matching the file name")
-        skills = agent["skills"]
-        if not isinstance(skills, list) or any(skill not in shared_skills for skill in skills):
-            raise InstallError(f"{label}: skills must list names of shared AIDF skills")
-        if "reasoning" in agent and agent["reasoning"] not in ("minimal", "low", "medium", "high", "xhigh"):
-            raise InstallError(f"{label}: reasoning must be minimal, low, medium, high or xhigh")
-        if "model" in agent and any(char.isspace() for char in agent["model"]):
-            raise InstallError(f"{label}: model must be a single model ID")
-        codex = render_codex_agent(agent, shared_skills)
-        files[f".codex/agents/{name}.toml"] = {"content": codex.encode(), "mode": "644"}
-        pi = render_pi_agent(agent, documentation_server)
-        files[f".pi/agents/{name}.md"] = {"content": pi.encode(), "mode": "644"}
-    return files
-
-
-def collect_source(source: Path, documentation_server: str | None) -> dict[str, dict]:
-    agents_dir = source / "agents"
-    if agents_dir.is_symlink():
-        raise InstallError("symbolic link in distribution source: agents")
-    agent_paths = sorted(agents_dir.glob("*.yaml"))
-    distribution = DISTRIBUTION
-    if agent_paths:
-        if any(path.is_symlink() for path in agent_paths):
-            raise InstallError("symbolic link in canonical agent definitions")
-        if any(agents_dir.glob("*.toml")):
-            raise InstallError("canonical agent definitions coexist with legacy Codex files")
-        files = collect_agents(source, agent_paths, documentation_server)
-    else:
-        # Older pins ship ready-made Codex definitions.
-        files = {}
-        distribution = (("agents/", ".codex/agents/"), *distribution)
-    for src_prefix, dest_prefix in distribution:
+    for src_prefix, dest_prefix in DISTRIBUTION:
         src = source / src_prefix.rstrip("/")
         if src.is_file():
             files[dest_prefix] = {"content": src.read_bytes(), "mode": "644"}
@@ -253,17 +163,8 @@ def validate_documentation_server(server: object, field: str) -> str:
     return server
 
 
-def planner_documentation_server(config: dict) -> str | None:
-    docs = config.get("documentation")
-    if not isinstance(docs, dict) or docs.get("provider") != "external":
-        return None
-    external = docs.get("external")
-    if not isinstance(external, dict) or "mcp_server" not in external:
-        return None
-    return validate_documentation_server(external["mcp_server"], "documentation.external.mcp_server")
-
-
 def unfinished_packages(target: Path, config: dict) -> list[str]:
+    """Migration guard only: never replace the tools of an unfinished old package."""
     execution = config.get("execution", {})
     if not isinstance(execution, dict):
         raise InstallError("invalid execution configuration in .ai-framework/project.yaml")
@@ -483,7 +384,9 @@ def run(args: argparse.Namespace) -> int:
         raise InstallError("framework is not installed in the target (no managed-files manifest); use install.sh")
     config = read_project_config(target)
     current_pin = f"Continue with installed pin {old['source_revision']} and its matching project.yaml." if old else None
-    if old and old.get("source_revision") != args.revision:
+    legacy_markers = {".ai-framework/schemas/execution-state.schema.json",
+                      ".ai-framework/scripts/prepare-execution.sh"}
+    if old and old.get("source_revision") != args.revision and legacy_markers.intersection(old["files"]):
         try:
             unfinished = unfinished_packages(target, config)
         except InstallError as exc:
@@ -508,12 +411,9 @@ def run(args: argparse.Namespace) -> int:
                                "for an existing configuration, edit project.yaml and use update.sh")
         documentation_server = validate_documentation_server(args.documentation_mcp, "--documentation-mcp")
     else:
-        documentation_server = planner_documentation_server(config)
-    files = collect_source(source, documentation_server)
+        documentation_server = None
+    files = collect_source(source)
     ops, conflicts = plan(target, files, old)
-    ignore_rel = ".agent-work/.gitignore"
-    if not (target / ".agent-work").exists():
-        bootstrap.append(ignore_rel)
 
     changes = [op for op in ops if op["action"] != "unchanged"]
     old_version = old.get("framework_version") if old else None
@@ -558,11 +458,8 @@ def run(args: argparse.Namespace) -> int:
             elif op["action"] == "remove":
                 transaction.apply(op["path"], None, None)
         for rel in bootstrap:
-            if rel == ignore_rel:
-                content = b"# Local AI execution workspace: never committed.\n*\n"
-            else:
-                src_rel = next(s for s, d in BOOTSTRAP if d == rel)
-                content = render_bootstrap(source, src_rel, target, documentation_server)
+            src_rel = next(s for s, d in BOOTSTRAP if d == rel)
+            content = render_bootstrap(source, src_rel, target, documentation_server)
             transaction.apply(rel, content, "644")
         transaction.apply(MANIFEST_REL, (json.dumps(manifest, indent=2) + "\n").encode("utf-8"), "644")
         for op in ops:

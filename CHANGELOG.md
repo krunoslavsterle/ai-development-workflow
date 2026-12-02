@@ -4,6 +4,10 @@ All notable changes are documented here. The project follows semantic versioning
 
 ## [Unreleased]
 
+- Replace managed execution with four manually invoked increment skills. Remove Standalone, generated agents, lifecycle commands and their state artifacts from the distribution. Keep the optional command runner, validation profiles and notes.
+
+## Previous managed workflow (historical)
+
 - Generate Codex and Pi agent files from four shared role definitions. Both outputs
   use the existing installer, managed manifest and rollback.
 - Give Pi planners direct access to the project's configured documentation server.

@@ -1,8 +1,0 @@
-# Project extension agent (project-owned).
-name = "asset-generator"
-description = "Generates visual game assets from an approved art brief and imports them following the project's asset rules."
-developer_instructions = """
-Read the full installed Ponytail and assigned generate-game-assets skills in your worktree.
-Follow the implement-task brief, commit within its asset scope, and write the result
-for this attempt. Give the orchestrator the committed result and check references.
-"""
