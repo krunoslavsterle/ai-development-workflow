@@ -5,6 +5,8 @@ description: Implement an approved increment directly in this session with the u
 
 # Execute an increment
 
+Before implementation or repairs, read and apply the full installed `.agents/skills/ponytail/SKILL.md`.
+
 **This session is the implementer.** Use the currently selected model and reasoning. Do not delegate, spawn or resume a subagent, switch model, or act as an orchestrator. Read the approved plan directly from the project source and carry out the entire authorized increment, including fixes and formatting.
 
 **The user owns branch and worktree setup.** Stay in the checkout and branch the user selected. Do not create, switch, remove or move branches or worktrees. If the intended checkout is not the current one, explain the mismatch and ask the user to open it. Preserve unrelated changes and do not start a second writer in the checkout.
