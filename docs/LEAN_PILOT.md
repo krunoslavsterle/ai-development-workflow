@@ -1,4 +1,6 @@
-# Lean increment experiment
+# Historical Lean increment experiment
+
+This document describes the former managed-package protocol, not the default for new increments. See [current workflow](WORKFLOW.md).
 
 Lean is the default strategy in newly generated increment manifests, not a change to Direct, Standalone, or existing increment packages. Install from an exact Git commit. Use an isolated checkout when conducting a pilot. The prepared state pins the installer commit and Lean protocol version. Do not switch a prepared package between strategies or downgrade a checkout that contains an open Lean package.
 

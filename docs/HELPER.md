@@ -1,5 +1,13 @@
 # `aidf` helper reference
 
+For new increments all commands are optional. `aidf init increment ID --title TITLE` opens a local Git-checkout notebook without modifying the index or creating a package. `aidf note ID TEXT` appends an observation; `aidf notes ID` reads it. Use ordinary Git for history, and native build/test commands or `aidf run-validation --profile NAME` without a package id. No notes are synchronized or used as validation evidence. Repeated init preserves notes. They live in the checkout's Git metadata and are not a durable shared plan. Helper failures describe failed operations, not permission to work.
+
+`aidf run -- <executable> [args...]` runs the exact command without a shell or a package in the current directory (or global `--root`). Output streams to stderr; the summary includes its actual exit code. This is a convenience for builds and tests, not a workflow transition. A failure never locks a task.
+
+## Managed-package compatibility reference
+
+For the historical increment skeleton use `init increment --legacy-package`; lifecycle commands below operate on managed packages only. Never run them as prerequisites for a new increment.
+
 `.ai-framework/scripts/aidf` performs every deterministic operation. Output is compact YAML
 (`--json` for JSON); exit code 0 = ok, 1 = refused/failed (`ok: false`, `error`, details),
 2 = usage error. Project root: `--root`, `$AIDF_PROJECT_ROOT`, or auto-detected.

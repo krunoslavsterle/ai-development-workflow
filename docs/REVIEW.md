@@ -1,5 +1,7 @@
 # Review, retry and escalation
 
+For current increments review the actual combined candidate independently and return findings directly. Verify their fixes and keep the mandatory validation evidence for the final candidate. The registration, retry limits and state transitions below belong to the historical managed protocol, not the current increment workflow.
+
 Contracts for independent review and failure handling. Procedures: `review-task` skill
 (reviewer) and `execute-increment` skill (orchestrator).
 

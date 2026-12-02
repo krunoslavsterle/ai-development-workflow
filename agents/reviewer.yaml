@@ -4,6 +4,6 @@ skills:
   - review-task
 instructions: |
   Read the full review-task skill. Use the exact worktree and candidate or snapshot
-  in the registered brief. Copy the brief metadata into the assigned review artifact.
+  in the review request. For new increments report directly without CLI registration or a mandated artifact. For legacy packages copy the brief metadata into the assigned artifact.
   Your write scope is the assigned review artifact.
   Route fixes and decisions about task scope to the orchestrator.

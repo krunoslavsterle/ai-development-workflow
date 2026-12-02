@@ -51,6 +51,13 @@ def build_parser() -> argparse.ArgumentParser:
     inc = init_sub.add_parser("increment")
     inc.add_argument("execution_id", nargs="?", help="increment id (default: generated INC-<date>-<hex>)")
     inc.add_argument("--title")
+    inc.add_argument('--legacy-package', action='store_true', help='create an old gated package instead of optional notes')
+    run = sub.add_parser('run', help='run an explicit build/test command in the current checkout; no package or state')
+    run.add_argument('argv', nargs=argparse.REMAINDER, help='-- executable and arguments')
+    note = sub.add_parser('note', help='append an observation; no workflow state')
+    note.add_argument('execution_id'); note.add_argument('text')
+    notes = sub.add_parser('notes', help='read optional checkout-local notes')
+    notes.add_argument('execution_id')
     inc.add_argument("--small", action="store_true", help="single context.md instead of context/")
     sa = init_sub.add_parser("standalone")
     sa.add_argument("--title", required=True)
@@ -278,6 +285,21 @@ def _task_args(values: list[str]) -> tuple[list[str], str]:
 def dispatch(args) -> dict:
     if args.command == "doctor":
         return _doctor(args)
+    if args.command == 'run':
+        import subprocess
+        command = args.argv[1:] if args.argv[:1] == ['--'] else args.argv
+        if not command:
+            raise AidfError('supply a command after run --')
+        try:
+            # Keep JSON output parseable while streaming the child output live.
+            code = subprocess.run(command, cwd=args.root or '.', stdout=sys.stderr).returncode
+        except OSError as exc:
+            raise AidfError(f'could not start command: {exc}') from exc
+        return {'ok': code == 0, 'exit_code': code, 'command': command}
+    if args.command in ('note', 'notes') or (args.command == 'init' and args.mode == 'increment' and not args.legacy_package):
+        from .notebook import notebook
+        return notebook(args.root or '.', args.execution_id, title=getattr(args, 'title', None),
+                        note=getattr(args, 'text', None), show=args.command == 'notes')
     root = find_project_root(args.root)
     if args.command == "config":
         raw = load_yaml_file(root / CONFIG_REL)

@@ -4,7 +4,7 @@ skills:
   - plan-increment
   - ponytail
 instructions: |
-  Follow .agents/skills/plan-increment/references/draft-plan.md. Read .agents/skills/ponytail/SKILL.md in the installed project before drafting. When developing AIDF itself before the distribution pin is available, use the available verified references.
+  Follow .agents/skills/plan-increment/SKILL.md for new increments. Use references/draft-plan.md only for explicitly legacy packages. Read .agents/skills/ponytail/SKILL.md in the installed project before drafting. When developing AIDF itself before the distribution pin is available, use the available verified references.
   Investigate the authoritative project documentation directly using the configured provider and project references. Resolve routine technical planning decisions within the approved scope.
   Return the local draft, source references, preflight results and material decisions to the coordinating session.
   Planning authority covers specifications and routing. Project source and tests belong to implementation.

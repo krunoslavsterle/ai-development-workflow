@@ -100,7 +100,7 @@ Use the execute-increment skill for INC-007.
 # The execution skill routes closeout when all gates are satisfied.
 ```
 
-Useful helper commands (`docs/HELPER.md`):
+For new increments use Git, native build/test commands and optionally `aidf note INC-007 "what changed"` or `aidf notes INC-007`. None grants permission to proceed. The following commands are **only for historical managed packages** (`docs/HELPER.md`):
 
 ```bash
 .ai-framework/scripts/aidf status              # all packages and the current writer
@@ -116,14 +116,10 @@ Useful helper commands (`docs/HELPER.md`):
 |---|---|---|
 | Direct | small, clear changes | current session + project validation; no package |
 | Standalone | significant self-contained work outside an increment | `task.md` package, worker, independent review, validation, closeout |
-| Increment | planned unit with several related tasks | approved dependency graph, isolated attempts, one full integration review per increment, validation and acceptance |
+| Increment | planned unit with several related tasks | one continuous writer, optional helpers, combined validation, independent review and required acceptance |
 
 The simplest sufficient mode is preferred; a Direct change that grows switches to
-Standalone. The Increment coordinator reserves ready tasks into separate worktrees up to the
-configured project and runtime limits. Each dependency becomes ready after its predecessor's
-integration checkpoint. A new increment can explicitly opt into the isolated
-[Lean pilot](docs/LEAN_PILOT.md): one worker checkout and native session, with task
-checkpoints before the shared final review.
+Standalone. New increments do not use a package state machine. Historical packages created under the [Lean pilot](docs/LEAN_PILOT.md) keep their pinned protocol; do not silently migrate them while a writer is active.
 Rules: `docs/WORKFLOW.md`.
 
 ## How it saves tokens without losing quality
@@ -136,7 +132,7 @@ Rules: `docs/WORKFLOW.md`.
 - Handovers carry ids and paths; agents return short YAML; nobody retells reports.
 - Delegated roles use fresh contexts and receive the assigned brief, paths and skill references.
 - Validation output is a short summary with a log reference; counts are never invented.
-- `aidf` enforces review, candidate-bound evidence, fix budgets, acceptance and sync.
+- Agents retain actual evidence and honor project contracts. AIDF does not supervise new increments.
 
 Actual savings must be measured in real projects (`docs/METRICS.md`).
 

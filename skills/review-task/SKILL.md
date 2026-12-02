@@ -7,7 +7,11 @@ description: Independently review an AIDF increment candidate or Standalone snap
 
 Read the review brief and use its worktree, diff command and exact target. Report changes to the target or checkout to the orchestrator.
 
-## Increment
+## New increments
+
+Independently inspect the actual combined diff and final candidate SHA against the approved requirements, security constraints and validation evidence. Report concrete findings and needed proof in the project's chosen format. No registered attempt, artifact schema, session receipt or AIDF verdict is required. Do not write implementation changes. Verify repairs on the resulting candidate. Return the review directly to the coordinator.
+
+## Legacy managed increment
 
 Review the full integrated candidate once. Cover requirements, cross-task contracts, error
 paths, regressions and required checks. Report all concrete findings you identify in that pass.

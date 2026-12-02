@@ -1,5 +1,7 @@
 # Planning
 
+For new increments use the current [workflow](WORKFLOW.md): an ordinary approved plan, one writer, no package preparation. The manifest, freeze and revision procedures below describe the legacy managed protocol; they are not prerequisites for implementation.
+
 Contracts for planning and execution packages. The `plan-increment` skill delegates drafting and coordinates approval and preparation. The planner returns local artifacts to the coordinating session.
 
 The orchestrator sends the objective, approved constraints and source references.

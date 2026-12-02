@@ -9,20 +9,29 @@ from cli_fixture import InstalledCliTestCase, checked, commit_repository
 
 
 class ContextHandoffTests(InstalledCliTestCase):
-    def test_new_increment_inherits_project_routing(self):
+    def test_new_increment_is_optional_notes_without_package(self):
+        _, created = self.aidf('init', 'increment', 'I-TOOLS', '--title', 'Example')
+        self.assertNotIn('package', created)
+        self.aidf('note', 'I-TOOLS', 'Implemented A; B is next')
+        self.aidf('init', 'increment', 'I-TOOLS')
+        _, data = self.aidf('notes', 'I-TOOLS')
+        self.assertEqual([x['text'] for x in data['entries']], ['Example', 'Implemented A; B is next'])
+        self.assertFalse((self.project / '.agent-work/increments/I-TOOLS').exists())
+
+    def test_legacy_increment_inherits_project_routing(self):
         config_path = self.project / ".ai-framework/project.yaml"
         config = yaml.safe_load(config_path.read_text())
         config["models"].update(default_worker="worker-weak", default_reasoning="low")
         config["workflow"].update(max_fix_attempts=1, default_review_policy="strict")
         self.write_yaml(config_path, config)
-        _, created = self.aidf("init", "increment", "INC-DEFAULTS")
+        _, created = self.aidf("init", "increment", "INC-DEFAULTS", "--legacy-package")
         manifest = yaml.safe_load((self.project / created["package"] / "manifest.yaml").read_text())
         self.assertEqual(manifest["workstreams"]["core"], {"worker": "worker-weak"})
         self.assertEqual(manifest["defaults"]["max_fix_attempts"], 1)
         self.assertEqual(manifest["defaults"]["review_policy"], "strict")
 
     def test_installed_templates_and_contract_references(self):
-        _, created = self.aidf("init", "increment", "INC-TEMPLATE", "--title", "Fixture", "--small")
+        _, created = self.aidf("init", "increment", "INC-TEMPLATE", "--legacy-package", "--title", "Fixture", "--small")
         template = self.project / created["task_template"]
         self.assertEqual(template.name, "task-implementation-plan.md")
         self.assertTrue(template.is_file())

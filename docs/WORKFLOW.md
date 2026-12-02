@@ -1,5 +1,13 @@
 # Workflow
 
+## Current increment workflow
+
+Plan once, hand the approved increment to one persistent writer, implement and repair in one intended checkout, validate and independently review the combined candidate, obtain required acceptance and report delivery. No CLI command is mandatory. Git is the record of code, and actual test outputs and reviewer findings are evidence. Native commands remain fully supported even when a helper fails. Optional checkout-local notes do not own work or authorize transitions. See the installed plan-, execute- and close-increment skills for this default.
+
+## Historical managed protocol
+
+Increment package instructions below apply only to existing or explicitly legacy packages, not to the current workflow. Standalone and Direct remain available.
+
 The generic development workflow of the AI Development Framework: modes, roles, gates,
 sources of truth and context rules. Procedures live in the skills; contracts live in the
 other reference documents. Read this document when choosing or changing a mode.
